@@ -1,4 +1,4 @@
-/** Agent workbench (M1) strings */
+﻿/** Agent workbench (M1) strings */
 export const en: Record<string, string> = {
   'nav.agent': 'Agent',
   'agent.title': 'Agent',
@@ -63,7 +63,11 @@ export const en: Record<string, string> = {
 
   /* Right panel */
   'agent.browser': 'Browser',
-  'agent.browserUrl': 'Enter a URL — Enter opens it in your system browser',
+  'agent.browserBack': 'Back',
+  'agent.browserForward': 'Forward',
+  'agent.browserReload': 'Reload',
+  'agent.browserGo': 'Go',
+  'agent.browserOpenSystem': 'Open in system browser',  'agent.browserUrl': 'Enter a URL — Enter opens it in your system browser',
   'agent.openInWindow': 'Open',
   'agent.browserHint':
     'This round only opens links in your system browser. The embedded webview pane lands next round, so pages can be previewed inline.',

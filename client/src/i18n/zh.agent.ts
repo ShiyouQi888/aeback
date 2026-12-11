@@ -1,4 +1,4 @@
-/** 智能体工作台（M1）文案 */
+﻿/** 智能体工作台（M1）文案 */
 export const zh: Record<string, string> = {
   'nav.agent': '智能体',
   'agent.title': '智能体',
@@ -45,7 +45,11 @@ export const zh: Record<string, string> = {
 
   /* 右侧浏览器 */
   'agent.browser': '浏览器',
-  'agent.browserUrl': '输入网址，回车在系统浏览器打开',
+  'agent.browserBack': '后退',
+  'agent.browserForward': '前进',
+  'agent.browserReload': '刷新',
+  'agent.browserGo': '打开',
+  'agent.browserOpenSystem': '在系统浏览器打开',  'agent.browserUrl': '输入网址，回车在系统浏览器打开',
   'agent.openInWindow': '打开',
   'agent.browserHint':
     '本轮先提供「在系统浏览器打开」入口；内嵌 webview 分栏在下一轮实现，届时可直接内联预览页面。',

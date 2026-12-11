@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+﻿import { invoke } from '@tauri-apps/api/core';
 
 /** 浏览器里跑（npm run dev）时没有 Tauri 运行时，相关功能要优雅降级 */
 export const inTauri =
@@ -167,5 +167,16 @@ export const native = {
     call<string>('download_update', { url, fileName }),
   /** 运行刚下载好的安装包 */
   launchInstaller: (path: string) => call<void>('launch_installer', { path }),
+
+  /* 右栏内嵌浏览器（原生子 webview） */
+  browserShow: (url: string, x: number, y: number, w: number, h: number) =>
+    call<void>('browser_show', { url, x, y, w, h }),
+  browserBounds: (x: number, y: number, w: number, h: number) =>
+    call<void>('browser_bounds', { x, y, w, h }),
+  browserNavigate: (url: string) => call<void>('browser_navigate', { url }),
+  browserAction: (action: 'back' | 'forward' | 'reload') =>
+    call<void>('browser_action', { action }),
+  browserHide: () => call<void>('browser_hide'),
+  browserClose: () => call<void>('browser_close'),
   pathExists: (path: string) => call<boolean>('path_exists', { path }),
 };

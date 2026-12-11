@@ -1,4 +1,4 @@
-use std::env;
+﻿use std::env;
 use std::fs;
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 mod agent;
+mod browser;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -2447,6 +2448,12 @@ pub fn run() {
             stop_gateway,
             open_path,
             open_url,
+            browser::browser_show,
+            browser::browser_bounds,
+            browser::browser_navigate,
+            browser::browser_action,
+            browser::browser_hide,
+            browser::browser_close,
             download_update,
             launch_installer,
             path_exists,

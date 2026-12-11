@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../store/app';
 import { useAgentUiStore } from '../store/agentUi';
@@ -837,10 +837,97 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
     }
   };
 
-  const openBrowser = () => {
+  const openInSystemBrowser = () => {
     const url = browserUrl.trim();
     if (url) openExternal(url);
   };
+
+  /* ---------------- 内嵌浏览器（原生子 webview） ---------------- */
+
+  const browserPaneRef = useRef<HTMLDivElement | null>(null);
+  const [browserReady, setBrowserReady] = useState(false);
+  const [browserError, setBrowserError] = useState('');
+
+  /** 量出内容区矩形（CSS px = 逻辑像素），交给 Rust 摆位置 */
+  const paneRect = useCallback(() => {
+    const el = browserPaneRef.current;
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 40 || r.height < 40) return null;
+    return { x: r.left, y: r.top, w: r.width, h: r.height };
+  }, []);
+
+  const openInPane = useCallback(async () => {
+    if (!inTauri) {
+      setBrowserError(t('agent.errBrowserMode'));
+      return;
+    }
+    const rect = paneRect();
+    if (!rect) return;
+    try {
+      setBrowserError('');
+      await native.browserShow(browserUrl.trim(), rect.x, rect.y, rect.w, rect.h);
+      setBrowserReady(true);
+    } catch (e) {
+      setBrowserReady(false);
+      setBrowserError(String(e));
+    }
+  }, [browserUrl, paneRect, t]);
+
+  const browserAction = async (action: 'back' | 'forward' | 'reload') => {
+    try {
+      await native.browserAction(action);
+    } catch (e) {
+      setBrowserError(String(e));
+    }
+  };
+
+  /* 右栏开合时创建/销毁；离开页面销毁，避免原生层浮在别的页面上 */
+  useEffect(() => {
+    if (!inTauri) return;
+    if (!rightOpen) {
+      setBrowserReady(false);
+      void native.browserClose().catch(() => undefined);
+      return;
+    }
+    // 等布局稳定后再量
+    const timer = window.setTimeout(() => void openInPane(), 60);
+    return () => {
+      window.clearTimeout(timer);
+    };
+    // 只在右栏开合时触发；地址变化走 openInPane
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rightOpen]);
+
+  useEffect(() => {
+    return () => {
+      // 组件卸载（切到别的 tab）时关闭原生 webview
+      if (inTauri) void native.browserClose().catch(() => undefined);
+    };
+  }, []);
+
+  /* 窗口/布局变化时同步矩形（原生覆盖层不会跟着 DOM 自动移动） */
+  useEffect(() => {
+    if (!inTauri || !rightOpen || !browserReady) return;
+    let raf = 0;
+    const sync = () => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        const rect = paneRect();
+        if (rect) void native.browserBounds(rect.x, rect.y, rect.w, rect.h).catch(() => undefined);
+      });
+    };
+    const el = browserPaneRef.current;
+    const ro = el ? new ResizeObserver(sync) : null;
+    if (el && ro) ro.observe(el);
+    window.addEventListener('resize', sync);
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      ro?.disconnect();
+      window.removeEventListener('resize', sync);
+    };
+  }, [rightOpen, browserReady, paneRect]);
 
   /* ---------------- 渲染 ---------------- */
 
@@ -1109,24 +1196,63 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
         <aside className="agent-browser">
           <div className="agent-side-head">
             <span>{t('agent.browser')}</span>
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={openInSystemBrowser}
+              title={t('agent.browserOpenSystem')}
+            >
+              ↗
+            </button>
           </div>
           <div className="agent-browser-bar">
+            <button
+              className="agent-icon-btn"
+              onClick={() => void browserAction('back')}
+              disabled={!browserReady}
+              title={t('agent.browserBack')}
+            >
+              ←
+            </button>
+            <button
+              className="agent-icon-btn"
+              onClick={() => void browserAction('forward')}
+              disabled={!browserReady}
+              title={t('agent.browserForward')}
+            >
+              →
+            </button>
+            <button
+              className="agent-icon-btn"
+              onClick={() => void browserAction('reload')}
+              disabled={!browserReady}
+              title={t('agent.browserReload')}
+            >
+              ⟳
+            </button>
             <input
               value={browserUrl}
               placeholder={t('agent.browserUrl')}
               onChange={(e) => setBrowserUrl(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') openBrowser();
+                if (e.key === 'Enter') void openInPane();
               }}
             />
-            <button className="btn btn-ghost btn-sm" onClick={openBrowser}>
-              {t('agent.openInWindow')}
+            <button className="btn btn-ghost btn-sm" onClick={() => void openInPane()}>
+              {t('agent.browserGo')}
             </button>
           </div>
-          <div className="agent-browser-placeholder">
-            <div className="agent-browser-frame" />
-            <div className="muted">{t('agent.browserHint')}</div>
-          </div>
+
+          {/* 这个 div 只用来量矩形：真正的页面由原生子 webview 盖在上面 */}
+          <div ref={browserPaneRef} className="agent-browser-view" />
+
+          {browserError && (
+            <div className="agent-browser-error">
+              <div className="muted">{browserError}</div>
+              <button className="btn btn-ghost btn-sm" onClick={openInSystemBrowser}>
+                {t('agent.browserOpenSystem')}
+              </button>
+            </div>
+          )}
         </aside>
       )}
     </div>
