@@ -1,4 +1,4 @@
-﻿use std::env;
+use std::env;
 use std::fs;
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -938,6 +938,45 @@ fn hub_repo_file_blocking(tmp: &Path, repo: &str, quant: &str) -> Result<HubResu
         file,
         quant: picked_quant,
     })
+}
+
+/// 读推理后端当前实际提供的模型 ID（/v1/models）；
+/// 未就绪时返回 Err，前端据此判断「还在加载」。
+#[tauri::command]
+async fn backend_models(app: tauri::AppHandle, port: u16) -> Result<Vec<String>, String> {
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || backend_models_blocking(&tmp, port))
+        .await
+        .map_err(|e| format!("探测后端失败: {}", e))?
+}
+
+fn backend_models_blocking(cache: &Path, port: u16) -> Result<Vec<String>, String> {
+    let dir = cache.join("backend");
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(format!("models-{}.json", port));
+    let _ = fs::remove_file(&path);
+
+    curl_download(&format!("http://127.0.0.1:{}/v1/models", port), &path)
+        .map_err(|e| format!("后端未就绪: {}", e))?;
+
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取后端模型列表失败: {}", e))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析后端模型列表失败: {}", e))?;
+
+    let ids: Vec<String> = json
+        .get("data")
+        .and_then(|d| d.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|i| i.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if ids.is_empty() {
+        return Err("后端暂无可用模型".into());
+    }
+    Ok(ids)
 }
 
 /// 开始下载到模型目录：后台线程 + `curl -C -` 断点续传 + 断线自动重试
@@ -1990,6 +2029,7 @@ pub fn run() {
             hub_search,
             hub_repo_file,
             check_update,
+            backend_models,
             download_model,
             download_progress,
             cancel_download,

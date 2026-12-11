@@ -1,4 +1,4 @@
-import { useAppStore } from '../store/app';
+﻿import { useAppStore } from '../store/app';
 import { useSystemStore } from '../store/system';
 import { useT } from '../i18n';
 import { inTauri } from '../api/tauri';
@@ -30,6 +30,7 @@ export function OverviewPage({ online, status, keys, onRefresh, onGo }: Overview
     toggleService,
     refreshPorts,
     refreshModels,
+    servingModels,
   } = useSystemStore();
 
   const upstreamOk = status?.upstream.reachable ?? backendRunning;
@@ -201,8 +202,12 @@ export function OverviewPage({ online, status, keys, onRefresh, onGo }: Overview
           />
           <InfoRow
             label={t('overview.modelId')}
-            value={engine?.modelAlias || '—'}
-            hint={t('overview.thirdPartyModelHint')}
+            value={servingModels[0] ?? engine?.modelAlias ?? '—'}
+            hint={
+              servingModels[0]
+                ? t('overview.thirdPartyModelHint')
+                : t('overview.modelNotServing')
+            }
           />
           <InfoRow
             label={t('overview.backendStatus')}

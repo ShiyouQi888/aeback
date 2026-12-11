@@ -149,6 +149,8 @@ export const native = {
   checkUpdate: (current: string) => call<UpdateInfo>('check_update', { current }),
   startBackend: (settings: Settings) => call<ActionReport>('start_backend', { settings }),
   stopBackend: (settings: Settings) => call<ActionReport>('stop_backend', { settings }),
+  /** 读推理后端当前实际提供的模型 ID（未加载完会抛错） */
+  backendModels: (port: number) => call<string[]>('backend_models', { port }),
   startGateway: (settings: Settings) => call<ActionReport>('start_gateway', { settings }),
   stopGateway: (settings: Settings) => call<ActionReport>('stop_gateway', { settings }),
   openPath: (path: string) => call<void>('open_path', { path }),

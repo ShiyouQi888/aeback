@@ -55,8 +55,14 @@ export default function App() {
 
   const [online, setOnline] = useState<boolean | null>(null);
   const [status, setStatus] = useState<GatewayStatus | null>(null);
+  /** 当前 API Key 实际可用的模型（/v1/models，按白名单裁剪） */
   const [models, setModels] = useState<ModelItem[]>([]);
+  /** 管理端全量模型（/admin/models），供「我的模型 / 密钥」使用 */
+  const [allModels, setAllModels] = useState<ModelItem[]>([]);
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
+
+  /** 管理页面用全量清单；拿不到时退回当前 Key 可见的清单 */
+  const managedModels = allModels.length > 0 ? allModels : models;
 
   const refresh = useCallback(async () => {
     try {
@@ -68,12 +74,32 @@ export default function App() {
 
     // 没有凭据就别发请求：只会拿回 401，反而把用户搞糊涂
     if (config.apiKey) {
+      // 管理端清单用于「我的模型 / 密钥」等管理页面，不受密钥白名单裁剪；
+      // 同时保留一份「当前 Key 实际可用」的清单，供对话页标注。
+      try {
+        setAllModels((await client.adminModels()).data);
+      } catch {
+        // 网关没升级到 /admin/models 时退回用户侧接口
+        try {
+          setAllModels((await client.listModels()).data);
+        } catch {
+          setAllModels([]);
+        }
+      }
       try {
         setModels((await client.listModels()).data);
       } catch {
         setModels([]);
       }
+    } else if (config.adminToken) {
+      try {
+        setAllModels((await client.adminModels()).data);
+      } catch {
+        setAllModels([]);
+      }
+      setModels([]);
     } else {
+      setAllModels([]);
       setModels([]);
     }
 
@@ -102,6 +128,12 @@ export default function App() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // 切换模型 / 重启后端后重新拉取网关模型列表（对话、密钥白名单都依赖它）
+  const modelsEpoch = useSystemStore((s) => s.modelsEpoch);
+  useEffect(() => {
+    if (modelsEpoch > 0) void refresh();
+  }, [modelsEpoch, refresh]);
 
   // 定时刷新侧边栏状态与大屏指标
   useEffect(() => {
@@ -160,7 +192,9 @@ export default function App() {
           >
             {n.icon}
             <span>{t(n.labelKey)}</span>
-            {n.id === 'models' && models.length > 0 && <span className="badge">{models.length}</span>}
+            {n.id === 'models' && managedModels.length > 0 && (
+              <span className="badge">{managedModels.length}</span>
+            )}
             {n.id === 'keys' && keyCount !== null && keyCount > 0 && <span className="badge">{keyCount}</span>}
           </button>
         ))}
@@ -216,9 +250,11 @@ export default function App() {
           )}
           {tab === 'chat' && <ChatPage models={models} />}
           {tab === 'hub' && <HubPage />}
-          {tab === 'models' && <ModelsPage models={models} status={status} onRefresh={refresh} />}
+          {tab === 'models' && (
+            <ModelsPage models={managedModels} status={status} onRefresh={refresh} />
+          )}
           {tab === 'engine' && <EnginePage />}
-          {tab === 'keys' && <KeysPage models={models} onChanged={refresh} />}
+          {tab === 'keys' && <KeysPage models={managedModels} onChanged={refresh} />}
           {tab === 'usage' && <UsagePage />}
           {tab === 'settings' && <SettingsPage />}
         </div>

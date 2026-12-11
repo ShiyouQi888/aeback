@@ -151,6 +151,23 @@ adminRouter.get('/status', async (_req, res) => {
   }
 });
 
+/** 管理端模型清单：不按密钥白名单裁剪，用于客户端「我的模型 / 密钥」等管理页面 */
+adminRouter.get('/models', async (_req, res) => {
+  try {
+    const r = await fetch(`${config.upstream}/v1/models`, {
+      headers: { authorization: `Bearer ${config.upstreamKey}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) {
+      res.status(502).json({ error: { message: `上游返回 ${r.status}` } });
+      return;
+    }
+    res.json(await r.json());
+  } catch (err) {
+    res.status(502).json({ error: { message: (err as Error).message } });
+  }
+});
+
 adminRouter.post('/prune', (_req, res) => {
   res.json({ deleted: pruneLogs(30) });
 });

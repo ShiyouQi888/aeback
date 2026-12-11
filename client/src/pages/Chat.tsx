@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAppStore } from '../store/app';
+import { deriveAlias, useSystemStore } from '../store/system';
+import { inTauri } from '../api/tauri';
 import { ReasoningBlock } from '../components/ReasoningBlock';
 import { MarkdownView } from '../components/Markdown';
 import { SetupNotice } from '../components/SetupNotice';
@@ -33,6 +35,12 @@ export function ChatPage({ models }: { models: ModelItem[] }) {
   const t = useT();
 
   const [model, setModel] = useState('');
+  const { localModels, switchModel, modelSwitching } = useSystemStore();
+  /** 本地有但后端还没加载的 GGUF：供「切换模型」下拉使用 */
+  const switchable = localModels.filter((m) => {
+    const alias = deriveAlias(m.path);
+    return !models.some((x) => x.id === alias);
+  });
   const [temperature, setTemperature] = useState(0.7);
   const [maxTokens, setMaxTokens] = useState(8192);
   const [thinking, setThinking] = useState(true);
@@ -186,6 +194,26 @@ export function ChatPage({ models }: { models: ModelItem[] }) {
               </option>
             ))}
           </select>
+          {/* 切换本地模型：会重启后端并加载，选完自动刷新模型列表 */}
+          {inTauri && switchable.length > 0 && (
+            <select
+              value=""
+              disabled={busy || modelSwitching}
+              title={t('chat.switchHint')}
+              onChange={(e) => {
+                if (e.target.value) void switchModel(e.target.value);
+              }}
+            >
+              <option value="">
+                {modelSwitching ? t('chat.switching') : t('chat.switchModel')}
+              </option>
+              {switchable.map((m) => (
+                <option key={m.path} value={m.path}>
+                  {m.fileName}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             className="btn btn-ghost btn-sm"
             disabled={busy || messages.length === 0}

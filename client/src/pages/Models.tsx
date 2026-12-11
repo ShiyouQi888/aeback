@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { useAppStore } from '../store/app';
 import { useSystemStore } from '../store/system';
 import { useT } from '../i18n';
@@ -22,7 +22,8 @@ export function ModelsPage({ models, status, onRefresh }: ModelsProps) {
     ollamaModels,
     backendRunning,
     refreshModels,
-    saveSettings,
+    switchModel,
+    modelSwitching,
     message,
     error,
   } = useSystemStore();
@@ -43,15 +44,9 @@ export function ModelsPage({ models, status, onRefresh }: ModelsProps) {
     }
   };
 
-  /** 把某个 GGUF 设为当前加载的模型 */
+  /** 把某个 GGUF 设为当前加载的模型：保存配置 + 重启后端 + 等模型加载完 */
   const useModel = async (filePath: string) => {
-    const base = filePath.split(/[\\/]/).pop() ?? '';
-    // 与 Rust 侧 alias_from_path 保持一致
-    const alias = base
-      .replace(/\.gguf$/i, '')
-      .toLowerCase()
-      .replace(/([-_](?:i?q\d+[a-z0-9_]*|f16|bf16|f32|fp16))+$/i, '');
-    await saveSettings({ modelFile: filePath, modelAlias: alias });
+    await switchModel(filePath);
     onRefresh();
   };
 
@@ -81,6 +76,11 @@ export function ModelsPage({ models, status, onRefresh }: ModelsProps) {
       <div className="card">
         <div className="card-title">
           {t('models.publicId')} <span className="sub">{t('models.publicIdSub')}</span>
+          {modelSwitching && (
+            <span className="pill neutral" style={{ marginLeft: 12 }}>
+              <span className="spin">◌</span> {t('models.switching')}
+            </span>
+          )}
         </div>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           <span className="key-box" style={{ flex: 1 }}>
@@ -94,6 +94,29 @@ export function ModelsPage({ models, status, onRefresh }: ModelsProps) {
             {t('common.copy')}
           </button>
         </div>
+
+        {/* 配置值与后端实际值不一致时，给出「应用」入口 */}
+        {engine?.modelAlias && !shownIds.includes(engine.modelAlias) && (
+          <div className="notice" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <span>{t('models.mismatch')}</span>
+              <span className="pill neutral">
+                {t('models.configured')}: <span className="mono">{engine.modelAlias}</span>
+              </span>
+              <span className="pill neutral">
+                {t('models.serving')}: <span className="mono">{shownIds.join(', ') || '—'}</span>
+              </span>
+              <button
+                className="btn btn-primary btn-sm"
+                disabled={modelSwitching || !settings?.modelFile}
+                onClick={() => void useModel(settings!.modelFile)}
+              >
+                {t('models.apply')}
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="muted" style={{ marginTop: 8 }}>
           {t('models.actualReturnPre')}
           <span className="mono">/v1/models</span>
@@ -179,8 +202,9 @@ export function ModelsPage({ models, status, onRefresh }: ModelsProps) {
                     <td>
                       <button
                         className="btn btn-ghost btn-sm"
-                        disabled={active}
-                        onClick={() => useModel(m.path)}
+                        disabled={active || modelSwitching}
+                        onClick={() => void useModel(m.path)}
+                        title={active ? undefined : t('models.loadAndRestart')}
                       >
                         {active ? t('models.selected') : t('models.loadModel')}
                       </button>

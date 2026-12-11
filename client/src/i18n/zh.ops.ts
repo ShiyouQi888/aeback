@@ -1,4 +1,4 @@
-import type { Dict } from './index';
+﻿import type { Dict } from './index';
 
 /** 概览 / 模型 / 引擎三个页面的文案 */
 export const zh: Dict = {
@@ -39,6 +39,7 @@ export const zh: Dict = {
   'overview.modelId': '模型 ID',
   'overview.anthropicCompat': '（Anthropic 兼容）',
   'overview.thirdPartyModelHint': '（第三方填这个 model）',
+  'overview.modelNotServing': '（后端尚未加载模型，先到「我的模型」加载）',
   'overview.builtinLlamaInstalled': '内置 llama.cpp · 已安装',
   'overview.builtinLlamaNotInstalled': '内置 llama.cpp · 未安装',
   'overview.externalOllama': '外部 Ollama',
@@ -79,6 +80,16 @@ export const zh: Dict = {
   'models.localOnly': '仅本地文件',
   'models.selected': '已选中',
   'models.loadModel': '加载此模型',
+  'models.loadAndRestart': '加载并重启后端',
+  'models.switched': '已切换到 {alias}，后端已加载新模型',
+  'models.switchedSaved': '已选择 {alias}，下次启动后端时生效',
+  'models.switchTimeout': '后端已重启，模型仍在加载，稍后到「概览」查看状态',
+  'models.switchFailed': '切换模型失败：{detail}',
+  'models.switching': '正在重启后端并加载模型…',
+  'models.serving': '后端正在服务',
+  'models.configured': '已配置',
+  'models.mismatch': '后端仍在用旧模型，点「应用」重启生效',
+  'models.apply': '应用',
   'models.ollamaImportedTitle': 'Ollama 已导入',
   'models.modelCount': '{count} 个',
   'models.ollamaEmpty':

@@ -29,6 +29,12 @@ interface SystemState {
   update: UpdateInfo | null;
   checkingUpdate: boolean;
   updateError: string;
+  /** 推理后端当前实际提供的模型 ID（来自后端 /v1/models） */
+  servingModels: string[];
+  /** 正在切换模型（保存 → 重启后端 → 等加载） */
+  modelSwitching: boolean;
+  /** 每次模型/后端变化递增，App 据此重新拉取网关模型列表 */
+  modelsEpoch: number;
   busy: string;
   message: string;
   /** Rust 侧返回的原始说明（中文），作为补充信息展示 */
@@ -45,6 +51,19 @@ interface SystemState {
   installEngine: (variant?: EngineVariant) => Promise<void>;
   /** 检查更新；silent=true 时不弹错误（启动时静默检查用） */
   checkUpdate: (silent?: boolean) => Promise<void>;
+  /** 切换加载的模型：保存配置 → 若后端在跑则重启并等它加载完 */
+  switchModel: (filePath: string) => Promise<void>;
+  /** 刷新「后端实际服务的模型 ID」 */
+  refreshServing: () => Promise<void>;
+}
+
+/** 由 GGUF 文件名推导对外模型 ID（与 Rust 侧 alias_from_path 保持一致） */
+export function deriveAlias(filePath: string): string {
+  const base = filePath.split(/[\\/]/).pop() ?? '';
+  return base
+    .replace(/\.gguf$/i, '')
+    .toLowerCase()
+    .replace(/([-_](?:i?q\d+[a-z0-9_]*|f16|bf16|f32|fp16))+$/i, '');
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -109,6 +128,9 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   update: null,
   checkingUpdate: false,
   updateError: '',
+  servingModels: [],
+  modelSwitching: false,
+  modelsEpoch: 0,
   busy: '',
   message: '',
   detail: '',
@@ -145,6 +167,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
       await get().refreshModels();
       await get().refreshEngine();
       native.gpu().then((gpu) => set({ gpu })).catch(() => set({ gpu: null }));
+      void get().refreshServing();
       // 启动时静默检查更新（失败不打扰用户）
       void get().checkUpdate(true);
     } catch (e) {
@@ -253,6 +276,82 @@ export const useSystemStore = create<SystemState>((set, get) => ({
       else set({ updateError: tr('update.failed', { detail: String(e) }) });
     } finally {
       set({ checkingUpdate: false });
+    }
+  },
+
+  /** 刷新「后端实际服务的模型 ID」 */
+  refreshServing: async () => {
+    if (!inTauri) return;
+    const s = get().settings;
+    if (!s) return;
+    try {
+      const ids = await native.backendModels(s.backendPort);
+      set({ servingModels: ids, backendRunning: true });
+    } catch {
+      set({ servingModels: [] });
+    }
+  },
+
+  /** 切换加载的模型：保存配置 → 若后端在跑则重启并等它加载完 */
+  switchModel: async (filePath) => {
+    if (get().modelSwitching) return;
+    set({ modelSwitching: true, message: '', error: '' });
+    const alias = deriveAlias(filePath);
+
+    try {
+      await get().saveSettings({ modelFile: filePath, modelAlias: alias });
+      const bump = () => set({ modelsEpoch: get().modelsEpoch + 1 });
+
+      if (!inTauri) {
+        set({ message: tr('models.switchedSaved', { alias }) });
+        bump();
+        return;
+      }
+
+      // 后端没跑：配置下一次启动时生效
+      if (!get().backendRunning) {
+        set({ message: tr('models.switchedSaved', { alias }) });
+        bump();
+        return;
+      }
+
+      const s = get().settings;
+      if (!s) return;
+
+      // 关键：必须重启后端，llama-server 不会热换模型
+      await native.stopBackend(s).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 1200));
+      await native.startBackend(s);
+      set({ backendRunning: true });
+
+      // 等模型真正加载完（冷启动机械盘可能 1~2 分钟）
+      let ready = false;
+      const deadline = Date.now() + 190_000;
+      while (Date.now() < deadline) {
+        try {
+          const ids = await native.backendModels(s.backendPort);
+          if (ids.length > 0) {
+            set({ servingModels: ids });
+            ready = true;
+            break;
+          }
+        } catch {
+          /* 还在加载 */
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+
+      set({
+        message: ready ? tr('models.switched', { alias }) : tr('models.switchTimeout'),
+      });
+      bump();
+    } catch (e) {
+      set({ error: tr('models.switchFailed', { detail: String(e) }) });
+    } finally {
+      set({ modelSwitching: false });
+      await get()
+        .refreshEngine()
+        .catch(() => undefined);
     }
   },
 

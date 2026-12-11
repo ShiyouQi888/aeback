@@ -1,4 +1,4 @@
-import type { Dict } from './index';
+﻿import type { Dict } from './index';
 
 /** Overview / Models / Engine pages */
 export const en: Dict = {
@@ -39,6 +39,7 @@ export const en: Dict = {
   'overview.modelId': 'Model ID',
   'overview.anthropicCompat': '(Anthropic-compatible)',
   'overview.thirdPartyModelHint': "(set this as your third-party client's model)",
+  'overview.modelNotServing': '(backend has no model loaded yet — load one in My Models)',
   'overview.builtinLlamaInstalled': 'Built-in llama.cpp · installed',
   'overview.builtinLlamaNotInstalled': 'Built-in llama.cpp · not installed',
   'overview.externalOllama': 'External Ollama',
@@ -81,6 +82,16 @@ export const en: Dict = {
   'models.localOnly': 'Local file only',
   'models.selected': 'Selected',
   'models.loadModel': 'Load this model',
+  'models.loadAndRestart': 'Load & restart backend',
+  'models.switched': 'Switched to {alias} — backend has loaded it',
+  'models.switchedSaved': '{alias} selected — takes effect next time the backend starts',
+  'models.switchTimeout': 'Backend restarted; the model is still loading — check Overview later',
+  'models.switchFailed': 'Failed to switch model: {detail}',
+  'models.switching': 'Restarting backend and loading model…',
+  'models.serving': 'Backend serving',
+  'models.configured': 'Configured',
+  'models.mismatch': 'Backend still serves the old model — click Apply to restart',
+  'models.apply': 'Apply',
   'models.ollamaImportedTitle': 'Imported into Ollama',
   'models.modelCount': '{count} models',
   'models.ollamaEmpty':

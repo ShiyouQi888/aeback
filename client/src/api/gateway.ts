@@ -89,6 +89,11 @@ export class GatewayClient {
     return this.request(this.url('/v1/models'), { headers: this.apiHeaders() });
   }
 
+  /** 管理端模型清单：不按密钥白名单裁剪（客户端管理页面用） */
+  async adminModels(): Promise<ModelList> {
+    return this.request(this.url('/admin/models'), { headers: this.adminHeaders() });
+  }
+
   /* ---- 对话（流式） ---- */
 
   async *chatStream(req: ChatCompletionRequest, signal?: AbortSignal): AsyncGenerator<ChatCompletionChunk> {

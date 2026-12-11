@@ -176,6 +176,15 @@ const NORMAL_KEY = normal.key;
   r.status === 401 ? ok('吊销后立即失效 (401)') : bad('吊销后立即失效', `got ${r.status}`);
 }
 
+/* 12. 管理端模型清单（不受密钥白名单裁剪） */
+{
+  const r = await fetch(`${BASE}/admin/models`, { headers: adminHeaders });
+  const j = await r.json();
+  Array.isArray(j.data) && j.data.length > 0 && j.data[0].id
+    ? ok('管理端模型清单 /admin/models')
+    : bad('管理端模型清单', `got ${r.status} ${JSON.stringify(j).slice(0, 200)}`);
+}
+
 /* 清理主测试密钥 */
 await fetch(`${BASE}/admin/keys/${normal.id}`, { method: 'DELETE', headers: adminHeaders });
 
