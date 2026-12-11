@@ -1,0 +1,11 @@
+# 统一换行，避免 Windows 克隆后整仓 diff
+* text=auto eol=lf
+
+*.png binary
+*.bmp binary
+*.ico binary
+*.icns binary
+*.gguf binary
+*.dll binary
+*.exe binary
+*.msi binary

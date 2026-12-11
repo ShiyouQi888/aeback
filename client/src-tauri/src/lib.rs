@@ -1,0 +1,1601 @@
+use std::env;
+use std::fs;
+use std::net::{TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+/// 不弹黑窗口
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// 只管理由本应用启动的子进程，不误杀外部实例
+static BACKEND_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+static GATEWAY_CHILD: Mutex<Option<Child>> = Mutex::new(None);
+
+/* ============================ 数据结构 ============================ */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// 项目根目录（含 gateway/ 与 data/）
+    pub root: String,
+    /// GGUF 文件目录，用于「模型」页展示本地文件
+    pub models_dir: String,
+    /// Ollama 的模型仓库目录，启动后端时作为 OLLAMA_MODELS
+    pub ollama_models_dir: String,
+    /// ollama.exe 路径（留空则自动探测）
+    pub ollama_path: String,
+    /// 网关端口
+    pub gateway_port: u16,
+    /// 推理后端端口
+    pub backend_port: u16,
+
+    /* ---- 内置推理引擎（llama.cpp）---- */
+    /// "llama" = 应用自带 llama-server；"ollama" = 外部 Ollama
+    pub engine: String,
+    /// llama-server.exe 所在目录
+    pub engine_dir: String,
+    /// 当前加载的 GGUF 绝对路径
+    pub model_file: String,
+    /// 对外暴露的模型 ID（第三方调用时填这个）
+    pub model_alias: String,
+    /// 上下文长度
+    pub ctx_size: u32,
+    /// 卸载到 GPU 的层数（-ngl）
+    pub gpu_layers: i32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        let root = detect_root();
+        let models_dir = root.join("models");
+        let ollama_models_dir = detect_ollama_models(&root);
+        let engine_dir = root.join("engine").join("llama-bin");
+        let model_file = first_gguf(&models_dir);
+        let model_alias = alias_from_path(&model_file);
+        Self {
+            root: root.to_string_lossy().to_string(),
+            models_dir: models_dir.to_string_lossy().to_string(),
+            ollama_models_dir: ollama_models_dir.to_string_lossy().to_string(),
+            ollama_path: detect_ollama_path(),
+            gateway_port: 8088,
+            backend_port: 11434,
+            engine: "llama".to_string(),
+            engine_dir: engine_dir.to_string_lossy().to_string(),
+            model_file,
+            model_alias,
+            ctx_size: 8192,
+            gpu_layers: 999,
+        }
+    }
+}
+
+/// 判断是不是量化后缀片段：q4_k_m / iq4_xs / f16 / bf16 …
+fn is_quant_segment(seg: &str) -> bool {
+    let s = seg.to_ascii_lowercase();
+    if matches!(s.as_str(), "f16" | "bf16" | "f32" | "fp16") {
+        return true;
+    }
+    let body = if let Some(rest) = s.strip_prefix("iq") {
+        rest
+    } else if let Some(rest) = s.strip_prefix('q') {
+        rest
+    } else {
+        return false;
+    };
+    body.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false)
+}
+
+/// 模型文件 → 对外模型 ID：去后缀、去量化标记、全小写
+/// 例：Qwen3-14B-Q4_K_M.gguf → qwen3-14b
+fn alias_from_path(path: &str) -> String {
+    let stem = Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("local-model");
+    let lower = stem.to_lowercase();
+    let kept: Vec<&str> = lower
+        .split(['-', '_'])
+        .take_while(|seg| !is_quant_segment(seg))
+        .collect();
+    let trimmed = kept.join("-");
+    if trimmed.is_empty() {
+        lower
+    } else {
+        trimmed
+    }
+}
+
+fn first_gguf(dir: &Path) -> String {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return String::new();
+    };
+    let mut best: Option<(u64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let is_gguf = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("gguf"))
+            .unwrap_or(false);
+        if !is_gguf {
+            continue;
+        }
+        let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
+            best = Some((size, p));
+        }
+    }
+    best.map(|(_, p)| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub settings: Settings,
+    /// 自动读取到的管理令牌（data/admin.token）
+    pub admin_token: String,
+    pub lan_ip: String,
+    pub gateway_running: bool,
+    pub backend_running: bool,
+    pub gateway_managed: bool,
+    pub backend_managed: bool,
+    /// 网关启动方式：dist / tsx / missing
+    pub gateway_mode: String,
+    pub gateway_url: String,
+    pub upstream_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ports {
+    pub gateway: bool,
+    pub backend: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModel {
+    /// 文件名去掉 .gguf
+    pub name: String,
+    pub file_name: String,
+    pub size_gb: f64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OllamaModel {
+    /// 形如 qwen3-14b:latest
+    pub name: String,
+    pub size_gb: f64,
+    /// 该模型在磁盘上的 blobs 目录
+    pub digest: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuInfo {
+    pub name: String,
+    pub memory_total_mb: u64,
+    pub memory_used_mb: u64,
+    pub utilization: u32,
+    pub driver: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    /// llama | ollama
+    pub kind: String,
+    /// llama-server.exe 是否就位
+    pub installed: bool,
+    pub exe_path: String,
+    pub version: String,
+    pub model_file: String,
+    pub model_alias: String,
+    /// ggml-cuda.dll 是否存在（决定是否真的用上 GPU 后端）
+    pub cuda_backend: bool,
+    /// 引擎目录占用（GB）
+    pub size_gb: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionReport {
+    pub ok: bool,
+    pub message: String,
+}
+
+/* ============================ 路径探测 ============================ */
+
+fn settings_file() -> PathBuf {
+    let base = env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| env::temp_dir());
+    let dir = base.join("lan-llm-client");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("settings.json")
+}
+
+/// 依次尝试：环境变量 → exe 所在目录向上找含 gateway/ 的目录 → 常见位置 → 当前目录
+fn detect_root() -> PathBuf {
+    if let Ok(p) = env::var("LOCAL_LLM_ROOT") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+
+    if let Ok(exe) = env::current_exe() {
+        let mut cur = exe.parent().map(Path::to_path_buf);
+        for _ in 0..6 {
+            match cur {
+                Some(dir) => {
+                    if dir.join("gateway").is_dir() && dir.join("data").is_dir() {
+                        return dir;
+                    }
+                    cur = dir.parent().map(Path::to_path_buf);
+                }
+                None => break,
+            }
+        }
+    }
+
+    for candidate in [r"E:\本地AI模型", r"D:\本地AI模型"] {
+        let p = PathBuf::from(candidate);
+        if p.join("gateway").is_dir() {
+            return p;
+        }
+    }
+
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+/// Ollama 模型仓库：root/models 若是标准 Ollama 结构就用它，否则找常见位置
+fn detect_ollama_models(root: &Path) -> PathBuf {
+    let candidates = [
+        root.join("models"),
+        PathBuf::from(r"E:\AI-Models"),
+        PathBuf::from(r"D:\AI-Models"),
+        PathBuf::from(r"E:\ollama-models"),
+    ];
+    for c in candidates {
+        if c.join("blobs").is_dir() || c.join("manifests").is_dir() {
+            return c;
+        }
+    }
+    // 退回用户目录下的默认位置
+    if let Ok(home) = env::var("USERPROFILE") {
+        let p = PathBuf::from(home).join(".ollama").join("models");
+        if p.is_dir() {
+            return p;
+        }
+    }
+    root.join("models")
+}
+
+fn detect_ollama_path() -> String {
+    if let Some(found) = which("ollama.exe") {
+        return found;
+    }
+    if let Ok(local) = env::var("LOCALAPPDATA") {
+        let p = PathBuf::from(local)
+            .join("Programs")
+            .join("Ollama")
+            .join("ollama.exe");
+        if p.exists() {
+            return p.to_string_lossy().to_string();
+        }
+    }
+    "ollama".to_string()
+}
+
+fn which(exe: &str) -> Option<String> {
+    let path = env::var("PATH").ok()?;
+    for dir in env::split_paths(&path) {
+        let p = dir.join(exe);
+        if p.exists() {
+            return Some(p.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn lan_ip() -> String {
+    // UDP connect 不实际发包，只让系统选出出口网卡
+    match UdpSocket::bind("0.0.0.0:0") {
+        Ok(sock) => match sock.connect("223.5.5.5:80") {
+            Ok(_) => sock
+                .local_addr()
+                .map(|a| a.ip().to_string())
+                .unwrap_or_else(|_| "127.0.0.1".into()),
+            Err(_) => "127.0.0.1".into(),
+        },
+        Err(_) => "127.0.0.1".into(),
+    }
+}
+
+/* ============================ 进程工具 ============================ */
+
+fn probe(port: u16) -> bool {
+    let addr = format!("127.0.0.1:{}", port);
+    match addr.parse() {
+        Ok(sip) => TcpStream::connect_timeout(&sip, Duration::from_millis(400)).is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// 通过 netstat 找出监听指定端口的进程号
+fn pids_on_port(port: u16) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut cmd = Command::new("netstat");
+    cmd.args(["-ano", "-p", "TCP"]);
+    no_window(&mut cmd);
+    let Ok(res) = cmd.output() else {
+        return out;
+    };
+
+    let text = String::from_utf8_lossy(&res.stdout);
+    let needle = format!(":{}", port);
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[1].ends_with(&needle) || !cols[3].eq_ignore_ascii_case("LISTENING") {
+            continue;
+        }
+        if let Ok(pid) = cols[4].parse::<u32>() {
+            if pid > 0 && !out.contains(&pid) {
+                out.push(pid);
+            }
+        }
+    }
+    out
+}
+
+fn kill_port(port: u16) -> Result<usize, String> {
+    let pids = pids_on_port(port);
+    let mut killed = 0;
+    for pid in pids {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        no_window(&mut cmd);
+        if let Ok(res) = cmd.output() {
+            if res.status.success() {
+                killed += 1;
+            }
+        }
+    }
+    Ok(killed)
+}
+
+/// 结束 Ollama 桌面版的托盘进程。
+/// 它会在后端被杀掉后自动重启一个（不带我们的 OLLAMA_MODELS），
+/// 所以「接管后端」必须把它一起关掉，否则会出现两个实例抢 11434。
+fn kill_ollama_tray() {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/IM", "ollama app.exe", "/T", "/F"]);
+    no_window(&mut cmd);
+    let _ = cmd.output();
+}
+
+fn is_managed(slot: &Mutex<Option<Child>>) -> bool {
+    slot.lock()
+        .map(|mut g| {
+            g.as_mut()
+                .map(|c| c.try_wait().ok().flatten().is_none())
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+}
+
+fn spawn_child(slot: &Mutex<Option<Child>>, mut cmd: Command) -> Result<u32, String> {
+    cmd.stdin(Stdio::null());
+    no_window(&mut cmd);
+    let child = cmd.spawn().map_err(|e| format!("启动失败: {}", e))?;
+    let pid = child.id();
+    *slot.lock().map_err(|e| e.to_string())? = Some(child);
+    Ok(pid)
+}
+
+/// 把子进程的输出写到 data/<name>.log，方便排查模型加载失败
+fn redirect_to_log(cmd: &mut Command, root: &str, name: &str) {
+    let dir = PathBuf::from(root).join("data");
+    let _ = fs::create_dir_all(&dir);
+    let path = dir.join(format!("{}.log", name));
+    if let Ok(file) = fs::File::create(&path) {
+        if let Ok(err) = file.try_clone() {
+            cmd.stdout(Stdio::from(file)).stderr(Stdio::from(err));
+            return;
+        }
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+}
+
+fn stop_child(slot: &Mutex<Option<Child>>) -> bool {
+    let Ok(mut guard) = slot.lock() else {
+        return false;
+    };
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return true;
+    }
+    false
+}
+
+/* ============================ 命令 ============================ */
+
+#[tauri::command]
+fn load_settings() -> Settings {
+    match fs::read_to_string(settings_file()) {
+        Ok(text) => serde_json::from_str::<Settings>(&text).unwrap_or_default(),
+        Err(_) => Settings::default(),
+    }
+}
+
+#[tauri::command]
+fn save_settings(settings: Settings) -> Result<Settings, String> {
+    let text = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
+    fs::write(settings_file(), text).map_err(|e| format!("写入设置失败: {}", e))?;
+    Ok(settings)
+}
+
+/// 读 data/admin.token —— 「一键自动读取」的实现
+#[tauri::command]
+fn read_admin_token(root: String) -> Result<String, String> {
+    let path = PathBuf::from(root).join("data").join("admin.token");
+    if !path.exists() {
+        return Err(format!("找不到 {}", path.display()));
+    }
+    fs::read_to_string(&path)
+        .map(|s| s.trim().to_string())
+        .map_err(|e| format!("读取令牌失败: {}", e))
+}
+
+/// 启动时一次性拿齐所需信息，减少前端往返
+#[tauri::command]
+fn bootstrap() -> Bootstrap {
+    let settings = load_settings();
+    let admin_token = read_admin_token(settings.root.clone()).unwrap_or_default();
+    let gateway_running = probe(settings.gateway_port);
+    let backend_running = probe(settings.backend_port);
+
+    let gateway_dir = PathBuf::from(&settings.root).join("gateway");
+    let gateway_mode = if gateway_dir.join("dist").join("index.js").exists() {
+        "dist".to_string()
+    } else if gateway_dir
+        .join("node_modules")
+        .join("tsx")
+        .join("dist")
+        .join("cli.mjs")
+        .exists()
+    {
+        "tsx".to_string()
+    } else {
+        "missing".to_string()
+    };
+
+    Bootstrap {
+        gateway_url: format!("http://127.0.0.1:{}", settings.gateway_port),
+        upstream_url: format!("http://127.0.0.1:{}", settings.backend_port),
+        lan_ip: lan_ip(),
+        gateway_managed: is_managed(&GATEWAY_CHILD),
+        backend_managed: is_managed(&BACKEND_CHILD),
+        gateway_running,
+        backend_running,
+        gateway_mode,
+        admin_token,
+        settings,
+    }
+}
+
+#[tauri::command]
+fn probe_ports(settings: Settings) -> Ports {
+    Ports {
+        gateway: probe(settings.gateway_port),
+        backend: probe(settings.backend_port),
+    }
+}
+
+#[tauri::command]
+fn list_local_models(models_dir: String) -> Result<Vec<LocalModel>, String> {
+    let dir = PathBuf::from(models_dir);
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        let Ok(entry) = entry else { continue };
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let is_gguf = p
+            .extension()
+            .and_then(|x| x.to_str())
+            .map(|x| x.eq_ignore_ascii_case("gguf"))
+            .unwrap_or(false);
+        if !is_gguf {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&p) else { continue };
+        let file_name = p
+            .file_name()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_string();
+        let name = file_name
+            .strip_suffix(".gguf")
+            .or_else(|| file_name.strip_suffix(".GGUF"))
+            .unwrap_or(&file_name)
+            .to_string();
+        out.push(LocalModel {
+            name,
+            size_gb: (meta.len() as f64 / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0,
+            file_name,
+            path: p.to_string_lossy().to_string(),
+        });
+    }
+    out.sort_by(|a, b| b.size_gb.partial_cmp(&a.size_gb).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(out)
+}
+
+/// 读 Ollama 的 manifests，列出可被调用的模型及其体积
+#[tauri::command]
+fn list_ollama_models(ollama_models_dir: String) -> Vec<OllamaModel> {
+    let base = PathBuf::from(ollama_models_dir);
+    let mut out: Vec<OllamaModel> = Vec::new();
+
+    for sub in ["manifests", "manifests-v2"] {
+        let dir = base.join(sub);
+        if !dir.is_dir() {
+            continue;
+        }
+        collect_manifests(&dir, &dir, &mut out);
+    }
+
+    out.sort_by(|a, b| b.size_gb.partial_cmp(&a.size_gb).unwrap_or(std::cmp::Ordering::Equal));
+    out.dedup_by(|a, b| a.name == b.name);
+    out
+}
+
+fn collect_manifests(root: &Path, dir: &Path, out: &mut Vec<OllamaModel>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_manifests(root, &p, out);
+            continue;
+        }
+        // manifests/<registry>/<namespace>/<model>/<tag>
+        let rel = p.strip_prefix(root).unwrap_or(&p);
+        let parts: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        let is_manifest_file = parts.len() >= 4
+            && !parts
+                .last()
+                .map(|n| n.ends_with(".json"))
+                .unwrap_or(false);
+        if !is_manifest_file {
+            continue;
+        }
+        let model = parts[parts.len() - 2].clone();
+        let tag = parts[parts.len() - 1].clone();
+        let name = format!("{}:{}", model, tag);
+
+        // manifest 里的 layers[].size 之和即模型体积
+        let size_bytes = fs::read_to_string(&p)
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| v.get("layers").and_then(|l| l.as_array()).cloned())
+            .map(|layers| {
+                layers
+                    .iter()
+                    .filter_map(|l| l.get("size").and_then(|s| s.as_u64()))
+                    .sum::<u64>()
+            })
+            .unwrap_or(0);
+
+        out.push(OllamaModel {
+            size_gb: (size_bytes as f64 / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0,
+            digest: name.clone(),
+            name,
+        });
+    }
+}
+
+#[tauri::command]
+fn gpu_info() -> Result<GpuInfo, String> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,memory.total,memory.used,utilization.gpu,driver_version",
+        "--format=csv,noheader,nounits",
+    ]);
+    no_window(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("nvidia-smi 不可用: {}", e))?;
+    if !out.status.success() {
+        return Err("nvidia-smi 执行失败".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next().unwrap_or("").trim();
+    let cols: Vec<&str> = first.split(',').map(|s| s.trim()).collect();
+    if cols.len() < 5 {
+        return Err(format!("nvidia-smi 返回格式异常: {}", first));
+    }
+    Ok(GpuInfo {
+        name: cols[0].to_string(),
+        memory_total_mb: cols[1].parse().unwrap_or(0),
+        memory_used_mb: cols[2].parse().unwrap_or(0),
+        utilization: cols[3].parse().unwrap_or(0),
+        driver: cols[4].to_string(),
+    })
+}
+
+/* ---------------- 模型广场：Hugging Face 检索与下载 ---------------- */
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubResult {
+    pub repo: String,
+    pub downloads: u64,
+    pub likes: u64,
+    pub file: String,
+    pub size_gb: f64,
+    pub quant: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgress {
+    pub active: bool,
+    pub file_name: String,
+    pub received_bytes: u64,
+    pub total_bytes: u64,
+    pub error: String,
+}
+
+struct DlJob {
+    file_name: String,
+    part_path: PathBuf,
+    final_path: PathBuf,
+    total: u64,
+    child: Child,
+    error: String,
+}
+
+static DOWNLOAD: Mutex<Option<DlJob>> = Mutex::new(None);
+
+/// 极简 percent-encoding（只用于查询串）
+fn url_encode(input: &str) -> String {
+    let mut out = String::new();
+    for byte in input.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", byte)),
+        }
+    }
+    out
+}
+
+fn safe_file_stem(input: &str) -> String {
+    input
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// 量化优先级：先取常见的 4bit，再退化到体积最大的
+const QUANT_PREF: [&str; 6] = ["q4_k_m", "q4_k", "iq4_xs", "q4_0", "q5_k_m", "q6_k"];
+
+fn pick_gguf(files: &[serde_json::Value]) -> Option<(String, u64, String)> {
+    let mut candidates: Vec<(String, u64)> = Vec::new();
+    for f in files {
+        if f.get("type").and_then(|v| v.as_str()) != Some("file") {
+            continue;
+        }
+        let Some(path) = f.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let lower = path.to_lowercase();
+        if !lower.ends_with(".gguf") {
+            continue;
+        }
+        // mmproj 是多模态投影、mtp 是多 token 预测，都不是标准的对话权重
+        if lower.contains("mmproj") || lower.contains("mtp-") || lower.contains("-mtp") {
+            continue;
+        }
+        let size = f
+            .get("size")
+            .and_then(|v| v.as_u64())
+            .or_else(|| f.get("lfs").and_then(|l| l.get("size")).and_then(|v| v.as_u64()))
+            .unwrap_or(0);
+        if size == 0 {
+            continue;
+        }
+        candidates.push((path.to_string(), size));
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+
+    for pref in QUANT_PREF {
+        if let Some((path, size)) = candidates
+            .iter()
+            .find(|(p, _)| p.to_lowercase().contains(pref))
+        {
+            return Some((path.clone(), *size, pref.to_uppercase()));
+        }
+    }
+    // 没有常见量化：取体积最大的
+    let (path, size) = candidates
+        .iter()
+        .max_by_key(|(_, s)| *s)
+        .map(|(p, s)| (p.clone(), *s))?;
+    let quant = path
+        .to_lowercase()
+        .split(['-', '.', '_'])
+        .find(|seg| seg.starts_with('q') && seg.chars().any(|c| c.is_ascii_digit()))
+        .unwrap_or("gguf")
+        .to_uppercase();
+    Some((path, size, quant))
+}
+
+fn hub_search_blocking(tmp: &Path, query: &str, limit: u32) -> Result<Vec<HubResult>, String> {
+    let tmp = tmp.join("hub");
+    let _ = fs::create_dir_all(&tmp);
+
+    let list_url = format!(
+        "https://huggingface.co/api/models?filter=gguf&pipeline_tag=text-generation&sort=downloads&direction=-1&limit={}&search={}",
+        (limit * 2).clamp(2, 40),
+        url_encode(query)
+    );
+    let list_path = tmp.join("search.json");
+    curl_download(&list_url, &list_path)?;
+
+    let text = fs::read_to_string(&list_path).map_err(|e| format!("读取搜索结果失败: {}", e))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析搜索结果失败: {}", e))?;
+    let list = parsed.as_array().ok_or("Hugging Face 返回格式异常")?;
+
+    let mut out: Vec<HubResult> = Vec::new();
+    let mut last_error = String::new();
+
+    for item in list {
+        if out.len() >= limit as usize {
+            break;
+        }
+        let Some(repo) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let downloads = item.get("downloads").and_then(|v| v.as_u64()).unwrap_or(0);
+        let likes = item.get("likes").and_then(|v| v.as_u64()).unwrap_or(0);
+
+        let tree_url = format!("https://huggingface.co/api/models/{}/tree/main", repo);
+        let tree_path = tmp.join(format!("tree-{}.json", safe_file_stem(repo)));
+        if let Err(e) = curl_download(&tree_url, &tree_path) {
+            last_error = e;
+            continue;
+        }
+        let Ok(tree_text) = fs::read_to_string(&tree_path) else {
+            continue;
+        };
+        let Ok(tree) = serde_json::from_str::<serde_json::Value>(&tree_text) else {
+            continue;
+        };
+        let Some(files) = tree.as_array() else {
+            continue;
+        };
+        let Some((file, size_bytes, quant)) = pick_gguf(files) else {
+            continue;
+        };
+
+        out.push(HubResult {
+            repo: repo.to_string(),
+            downloads,
+            likes,
+            url: format!("https://huggingface.co/{}/resolve/main/{}", repo, file),
+            size_gb: (size_bytes as f64 / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0,
+            file,
+            quant,
+        });
+    }
+
+    if out.is_empty() && !last_error.is_empty() {
+        return Err(format!("没有取到结果：{}", last_error));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn hub_search(
+    app: tauri::AppHandle,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<HubResult>, String> {
+    let limit = limit.unwrap_or(8).clamp(1, 20);
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || hub_search_blocking(&tmp, &query, limit))
+        .await
+        .map_err(|e| format!("检索线程异常: {}", e))?
+}
+
+/// 应用缓存目录：打包后一定可写（系统 temp 在受限环境可能被拒绝）
+fn app_cache_dir(app: &tauri::AppHandle) -> PathBuf {
+    use tauri::Manager;
+    app.path()
+        .app_cache_dir()
+        .unwrap_or_else(|_| env::temp_dir().join("aeback"))
+}
+
+/// 按「钉死的仓库 + 期望量化」取精确文件（精选目录一键下载用）
+#[tauri::command]
+async fn hub_repo_file(app: tauri::AppHandle, repo: String, quant: String) -> Result<HubResult, String> {
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || hub_repo_file_blocking(&tmp, &repo, &quant))
+        .await
+        .map_err(|e| format!("取文件线程异常: {}", e))?
+}
+
+fn hub_repo_file_blocking(tmp: &Path, repo: &str, quant: &str) -> Result<HubResult, String> {
+    let tmp = tmp.join("hub");
+    let _ = fs::create_dir_all(&tmp);
+
+    let tree_url = format!("https://huggingface.co/api/models/{}/tree/main", repo);
+    let tree_path = tmp.join(format!("tree-{}.json", safe_file_stem(repo)));
+    curl_download(&tree_url, &tree_path)?;
+
+    let text = fs::read_to_string(&tree_path).map_err(|e| format!("读取仓库文件列表失败: {}", e))?;
+    let tree: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析仓库文件列表失败: {}", e))?;
+    let files = tree.as_array().ok_or("仓库文件列表格式异常")?;
+
+    // 指定量化优先；找不到就按默认优先级挑
+    let wanted = quant.to_lowercase();
+    let picked = if wanted.is_empty() {
+        pick_gguf(files)
+    } else {
+        let filtered: Vec<serde_json::Value> = files
+            .iter()
+            .filter(|f| {
+                f.get("path")
+                    .and_then(|p| p.as_str())
+                    .map(|p| p.to_lowercase().contains(&wanted))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .collect();
+        pick_gguf(&filtered).or_else(|| pick_gguf(files))
+    };
+    let (file, size_bytes, picked_quant) = picked.ok_or_else(|| format!("{} 里没有可用的 GGUF 文件", repo))?;
+
+    Ok(HubResult {
+        repo: repo.to_string(),
+        downloads: 0,
+        likes: 0,
+        url: format!("https://huggingface.co/{}/resolve/main/{}", repo, file),
+        size_gb: (size_bytes as f64 / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0,
+        file,
+        quant: picked_quant,
+    })
+}
+
+/// 开始下载到模型目录（后台 curl，前端轮询 download_progress）
+#[tauri::command]
+fn download_model(
+    settings: Settings,
+    url: String,
+    file_name: String,
+    total_bytes: u64,
+) -> Result<ActionReport, String> {
+    if let Ok(mut guard) = DOWNLOAD.lock() {
+        if let Some(job) = guard.as_mut() {
+            if job.child.try_wait().ok().flatten().is_none() {
+                return Err(format!("已有下载任务在进行：{}", job.file_name));
+            }
+        }
+    }
+
+    let dir = PathBuf::from(&settings.models_dir);
+    fs::create_dir_all(&dir).map_err(|e| format!("创建模型目录失败: {}", e))?;
+
+    let final_path = dir.join(&file_name);
+    let part_path = dir.join(format!("{}.part", file_name));
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-L",
+        "--fail",
+        "--retry",
+        "3",
+        "--connect-timeout",
+        "20",
+        "--output",
+    ])
+    .arg(&part_path)
+    .arg(&url)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    no_window(&mut cmd);
+
+    let child = cmd.spawn().map_err(|e| format!("启动下载失败: {}", e))?;
+
+    *DOWNLOAD.lock().map_err(|e| e.to_string())? = Some(DlJob {
+        file_name: file_name.clone(),
+        part_path,
+        final_path,
+        total: total_bytes,
+        child,
+        error: String::new(),
+    });
+
+    Ok(ActionReport {
+        ok: true,
+        message: format!("开始下载 {}", file_name),
+    })
+}
+
+#[tauri::command]
+fn download_progress() -> DownloadProgress {
+    let Ok(mut guard) = DOWNLOAD.lock() else {
+        return DownloadProgress {
+            active: false,
+            file_name: String::new(),
+            received_bytes: 0,
+            total_bytes: 0,
+            error: "下载状态不可用".into(),
+        };
+    };
+    let Some(job) = guard.as_mut() else {
+        return DownloadProgress {
+            active: false,
+            file_name: String::new(),
+            received_bytes: 0,
+            total_bytes: 0,
+            error: String::new(),
+        };
+    };
+
+    let received = fs::metadata(&job.part_path).map(|m| m.len()).unwrap_or(0);
+    let exited = job.child.try_wait().ok().flatten();
+
+    if let Some(status) = exited {
+        if status.success() {
+            // 下载完成：.part 改名成正式文件
+            if fs::rename(&job.part_path, &job.final_path).is_err() {
+                job.error = "下载完成但重命名失败".into();
+            }
+        } else if job.error.is_empty() {
+            job.error = "下载失败（网络中断或文件不可用）".into();
+        }
+        let job = guard.take().unwrap();
+        return DownloadProgress {
+            active: false,
+            file_name: job.file_name,
+            received_bytes: if job.error.is_empty() {
+                fs::metadata(&job.final_path).map(|m| m.len()).unwrap_or(job.total)
+            } else {
+                received
+            },
+            total_bytes: job.total,
+            error: job.error,
+        };
+    }
+
+    DownloadProgress {
+        active: true,
+        file_name: job.file_name.clone(),
+        received_bytes: received,
+        total_bytes: job.total,
+        error: String::new(),
+    }
+}
+
+#[tauri::command]
+fn cancel_download() -> Result<ActionReport, String> {
+    let mut guard = DOWNLOAD.lock().map_err(|e| e.to_string())?;
+    let Some(mut job) = guard.take() else {
+        return Ok(ActionReport {
+            ok: true,
+            message: "没有进行中的下载".into(),
+        });
+    };
+    let _ = job.child.kill();
+    let _ = job.child.wait();
+    let _ = fs::remove_file(&job.part_path);
+    Ok(ActionReport {
+        ok: true,
+        message: format!("已取消下载 {}", job.file_name),
+    })
+}
+
+/* ---------------- 内置推理引擎（llama.cpp）---------------- */
+
+fn llama_exe(settings: &Settings) -> PathBuf {
+    PathBuf::from(&settings.engine_dir).join("llama-server.exe")
+}
+
+/// 用系统自带 curl 下载（Windows 10 1803+ 都有），避免引入 HTTP 依赖。
+/// 注意：这里不用 `Command::output()`（它会用管道捕获 stdout），
+/// 在受限进程里管道写回会失败并让 curl 报 `(23) client returned ERROR on write`；
+/// 改为 stdout 丢弃、stderr 写临时文件，失败时读回来给用户看。
+fn curl_download(url: &str, dest: &Path) -> Result<(), String> {
+    let err_path = dest.with_extension("curl-err.log");
+    let err_file = fs::File::create(&err_path).map_err(|e| format!("创建日志失败: {}", e))?;
+
+    let mut cmd = Command::new("curl.exe");
+    cmd.args([
+        "-L",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "3600",
+        "-o",
+    ])
+    .arg(dest)
+    .arg(url)
+    .stdout(Stdio::null())
+    .stderr(Stdio::from(err_file));
+    no_window(&mut cmd);
+
+    let status = cmd.status().map_err(|e| format!("调用 curl 失败: {}", e))?;
+    if !status.success() {
+        let detail = fs::read_to_string(&err_path).unwrap_or_default();
+        let _ = fs::remove_file(&err_path);
+        return Err(format!("下载失败 {}: {}", url, detail.trim()));
+    }
+    let _ = fs::remove_file(&err_path);
+    Ok(())
+}
+
+/// 用系统自带 tar（bsdtar 支持 zip）解压
+fn extract_zip(zip: &Path, dest: &Path) -> Result<(), String> {
+    fs::create_dir_all(dest).map_err(|e| format!("创建目录失败: {}", e))?;
+    let mut cmd = Command::new("tar.exe");
+    cmd.args(["-xf"]).arg(zip).arg("-C").arg(dest);
+    no_window(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("调用 tar 失败: {}", e))?;
+    if !out.status.success() {
+        return Err(format!(
+            "解压失败 {}: {}",
+            zip.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn engine_status(settings: Settings) -> EngineStatus {
+    let exe = llama_exe(&settings);
+    let installed = exe.exists();
+    let mut version = String::new();
+    if installed {
+        let mut cmd = Command::new(&exe);
+        cmd.arg("--version");
+        no_window(&mut cmd);
+        if let Ok(out) = cmd.output() {
+            // 不同版本输出格式不同，取第一行非空内容即可
+            version = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .chain(String::from_utf8_lossy(&out.stderr).lines())
+                .map(|l| l.trim().to_string())
+                .find(|l| !l.is_empty())
+                .unwrap_or_default();
+        }
+    }
+    EngineStatus {
+        kind: settings.engine.clone(),
+        installed,
+        exe_path: exe.to_string_lossy().to_string(),
+        version,
+        model_file: settings.model_file.clone(),
+        model_alias: if settings.model_alias.trim().is_empty() {
+            alias_from_path(&settings.model_file)
+        } else {
+            settings.model_alias.clone()
+        },
+        cuda_backend: PathBuf::from(&settings.engine_dir)
+            .join("ggml-cuda.dll")
+            .exists(),
+        size_gb: dir_size_gb(Path::new(&settings.engine_dir)),
+    }
+}
+
+/// 目录占用（只看一层，引擎目录是平铺的）
+fn dir_size_gb(dir: &Path) -> f64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0.0;
+    };
+    let mut total: u64 = 0;
+    for entry in entries.flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total += meta.len();
+            }
+        }
+    }
+    (total as f64 / 1024.0 / 1024.0 / 1024.0 * 100.0).round() / 100.0
+}
+
+/// 下载 + 解压内置推理引擎（约 630MB，首次安装需要几分钟）
+/// variant: auto / cuda13 / cuda12 / vulkan / cpu
+#[tauri::command]
+async fn install_engine(app: tauri::AppHandle, settings: Settings, variant: String) -> Result<ActionReport, String> {
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || install_engine_blocking(&tmp, settings, variant))
+        .await
+        .map_err(|e| format!("安装线程异常: {}", e))?
+}
+
+fn install_engine_blocking(cache: &Path, settings: Settings, variant: String) -> Result<ActionReport, String> {
+    let engine_dir = PathBuf::from(&settings.engine_dir);
+    let exe = engine_dir.join("llama-server.exe");
+    let auto = variant.is_empty() || variant == "auto";
+    if exe.exists() && auto {
+        return Ok(ActionReport {
+            ok: true,
+            message: format!("引擎已存在：{}", exe.display()),
+        });
+    }
+    fs::create_dir_all(&engine_dir).map_err(|e| format!("创建引擎目录失败: {}", e))?;
+
+    let tmp = cache.join("engine");
+    let _ = fs::create_dir_all(&tmp);
+
+    // 1) 查最新版本
+    let meta_path = tmp.join("release.json");
+    curl_download(
+        "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20",
+        &meta_path,
+    )?;
+    let meta_text = fs::read_to_string(&meta_path).map_err(|e| format!("读取版本信息失败: {}", e))?;
+    let meta: serde_json::Value =
+        serde_json::from_str(&meta_text).map_err(|e| format!("解析版本信息失败: {}", e))?;
+    // /releases/latest 现在指向只有 nightly-tag.txt 的稳定标签，
+    // 带 CUDA 二进制的是 pre-release，所以遍历列表并把所有 assets 摊平
+    let releases = meta.as_array().ok_or("版本信息格式异常")?;
+    let assets: Vec<serde_json::Value> = releases
+        .iter()
+        .filter_map(|r| r.get("assets").and_then(|a| a.as_array()).cloned())
+        .flatten()
+        .collect();
+
+    let find_asset = |contains: &str, prefix: &str| -> Option<(String, String)> {
+        assets.iter().find_map(|a| {
+            let name = a.get("name")?.as_str()?;
+            if !name.ends_with(".zip") || !name.starts_with(prefix) || !name.contains(contains) {
+                return None;
+            }
+            let url = a.get("browser_download_url")?.as_str()?.to_string();
+            Some((name.to_string(), url))
+        })
+    };
+
+    // 优先 CUDA 13.5（Blackwell 原生支持），退 12.4，再退 Vulkan / CPU
+    let wanted: Vec<&str> = match variant.as_str() {
+        "cuda13" => vec!["win-cuda-13.5-x64"],
+        "cuda12" => vec!["win-cuda-12.4-x64"],
+        "vulkan" => vec!["win-vulkan-x64"],
+        "cpu" => vec!["win-cpu-x64"],
+        _ => vec![
+            "win-cuda-13.5-x64",
+            "win-cuda-12.4-x64",
+            "win-vulkan-x64",
+            "win-cpu-x64",
+        ],
+    };
+    let (main_name, main_url) = wanted
+        .iter()
+        .find_map(|c| find_asset(c, "llama-"))
+        .ok_or("没有找到适配 Windows 的 llama.cpp 构建包")?;
+    let is_cuda = main_name.contains("cuda");
+
+    let cudart = if is_cuda {
+        find_asset("cuda", "cudart-")
+    } else {
+        None
+    };
+
+    // 2) 下载
+    let main_zip = tmp.join(&main_name);
+    curl_download(&main_url, &main_zip)?;
+
+    let mut cudart_zip: Option<PathBuf> = None;
+    if let Some((cudart_name, cudart_url)) = cudart {
+        let p = tmp.join(&cudart_name);
+        curl_download(&cudart_url, &p)?;
+        cudart_zip = Some(p);
+    }
+
+    // 3) 解压到引擎目录（两个包内容平铺在一起）
+    extract_zip(&main_zip, &engine_dir)?;
+    if let Some(zip) = &cudart_zip {
+        extract_zip(zip, &engine_dir)?;
+    }
+
+    // 4) 校验
+    if !exe.exists() {
+        return Err(format!(
+            "解压完成但没找到 llama-server.exe，请检查 {}",
+            engine_dir.display()
+        ));
+    }
+
+    Ok(ActionReport {
+        ok: true,
+        message: format!(
+            "引擎安装完成（{}）→ {}",
+            main_name,
+            engine_dir.display()
+        ),
+    })
+}
+
+
+#[tauri::command]
+fn start_backend(settings: Settings) -> Result<ActionReport, String> {
+    // 接管语义：端口被占用时先清干净（含 Ollama 桌面版托盘），再由本应用拉起
+    let mut took_over = false;
+    if probe(settings.backend_port) {
+        let _ = stop_child(&BACKEND_CHILD);
+        let killed = kill_port(settings.backend_port).unwrap_or(0);
+        kill_ollama_tray();
+        took_over = killed > 0;
+        std::thread::sleep(Duration::from_millis(900));
+    }
+
+    if settings.engine == "llama" {
+        let exe = llama_exe(&settings);
+        if !exe.exists() {
+            return Err(format!(
+                "内置推理引擎未安装（{}）。请到「设置」页点「安装引擎」，或切换为外部 Ollama。",
+                exe.display()
+            ));
+        }
+        if settings.model_file.trim().is_empty() || !Path::new(&settings.model_file).exists() {
+            return Err(format!(
+                "没有可加载的模型文件：{}。请在「设置」里选择模型。",
+                if settings.model_file.is_empty() {
+                    "（未选择）".to_string()
+                } else {
+                    settings.model_file.clone()
+                }
+            ));
+        }
+
+        let alias = if settings.model_alias.trim().is_empty() {
+            alias_from_path(&settings.model_file)
+        } else {
+            settings.model_alias.trim().to_string()
+        };
+
+        let mut cmd = Command::new(&exe);
+        cmd.arg("-m")
+            .arg(&settings.model_file)
+            .arg("--host")
+            .arg("127.0.0.1")
+            .arg("--port")
+            .arg(settings.backend_port.to_string())
+            .arg("-ngl")
+            .arg(settings.gpu_layers.to_string())
+            .arg("-c")
+            .arg(settings.ctx_size.to_string())
+            .arg("--alias")
+            .arg(&alias)
+            .arg("--jinja");
+
+        redirect_to_log(&mut cmd, &settings.root, "llama-server");
+        let pid = spawn_child(&BACKEND_CHILD, cmd)?;
+        return Ok(ActionReport {
+            ok: true,
+            message: format!(
+                "{}已启动内置引擎 pid={}，模型 {}，对外 ID {}",
+                if took_over { "已接管端口，" } else { "" },
+                pid,
+                Path::new(&settings.model_file)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("?"),
+                alias
+            ),
+        });
+    }
+
+    /* ---- 外部 Ollama ---- */
+    let exe = if settings.ollama_path.trim().is_empty() {
+        detect_ollama_path()
+    } else {
+        settings.ollama_path.clone()
+    };
+
+    let mut cmd = Command::new(&exe);
+    cmd.arg("serve")
+        .env("OLLAMA_MODELS", &settings.ollama_models_dir)
+        .env("OLLAMA_HOST", format!("127.0.0.1:{}", settings.backend_port));
+    redirect_to_log(&mut cmd, &settings.root, "ollama");
+
+    let pid = spawn_child(&BACKEND_CHILD, cmd).map_err(|e| format!("{}（ollama 路径: {}）", e, exe))?;
+    Ok(ActionReport {
+        ok: true,
+        message: if took_over {
+            format!("已接管端口 {}，新后端 pid={}", settings.backend_port, pid)
+        } else {
+            format!("已启动推理后端 pid={}", pid)
+        },
+    })
+}
+
+#[tauri::command]
+fn stop_backend(settings: Settings) -> Result<ActionReport, String> {
+    let managed = stop_child(&BACKEND_CHILD);
+    let killed = kill_port(settings.backend_port).unwrap_or(0);
+    // 托盘程序会把后端拉回来，一起关掉
+    kill_ollama_tray();
+    if managed || killed > 0 {
+        Ok(ActionReport {
+            ok: true,
+            message: if managed {
+                "已停止由本应用启动的推理后端".into()
+            } else {
+                format!("已停止占用端口 {} 的进程 {} 个（含 Ollama 托盘）", settings.backend_port, killed)
+            },
+        })
+    } else {
+        Err("没有找到正在运行的后端进程".into())
+    }
+}
+
+/* ---------------- 网关启停 ---------------- */
+
+#[tauri::command]
+fn start_gateway(settings: Settings) -> Result<ActionReport, String> {
+    // 接管语义：端口被外部实例占用时先结束它，再由本应用启动
+    let mut took_over = false;
+    if probe(settings.gateway_port) {
+        let _ = stop_child(&GATEWAY_CHILD);
+        let killed = kill_port(settings.gateway_port).unwrap_or(0);
+        took_over = killed > 0;
+        std::thread::sleep(Duration::from_millis(600));
+    }
+
+    let gateway_dir = PathBuf::from(&settings.root).join("gateway");
+    if !gateway_dir.is_dir() {
+        return Err(format!("找不到网关目录 {}", gateway_dir.display()));
+    }
+
+    let dist = gateway_dir.join("dist").join("index.js");
+    let tsx = gateway_dir
+        .join("node_modules")
+        .join("tsx")
+        .join("dist")
+        .join("cli.mjs");
+
+    let mut cmd = Command::new("node");
+    if dist.exists() {
+        cmd.arg(&dist);
+    } else if tsx.exists() {
+        cmd.arg(&tsx).arg(gateway_dir.join("src").join("index.ts"));
+    } else {
+        return Err("网关既没有 dist/index.js 也没有安装 tsx，请先在 gateway 目录执行 npm install 与 npm run build".into());
+    }
+
+    cmd.current_dir(&gateway_dir)
+        .env("GATEWAY_PORT", settings.gateway_port.to_string())
+        .env("UPSTREAM_URL", format!("http://127.0.0.1:{}", settings.backend_port));
+
+    redirect_to_log(&mut cmd, &settings.root, "gateway");
+
+    let pid = spawn_child(&GATEWAY_CHILD, cmd)?;
+    Ok(ActionReport {
+        ok: true,
+        message: if took_over {
+            format!("已接管端口 {}，新网关 pid={}", settings.gateway_port, pid)
+        } else {
+            format!("已启动网关 pid={}", pid)
+        },
+    })
+}
+
+#[tauri::command]
+fn stop_gateway(settings: Settings) -> Result<ActionReport, String> {
+    let managed = stop_child(&GATEWAY_CHILD);
+    let killed = kill_port(settings.gateway_port).unwrap_or(0);
+    if managed || killed > 0 {
+        Ok(ActionReport {
+            ok: true,
+            message: if managed {
+                "已停止由本应用启动的网关".into()
+            } else {
+                format!("已停止占用端口 {} 的进程 {} 个", settings.gateway_port, killed)
+            },
+        })
+    } else {
+        Err("没有找到正在运行的网关进程".into())
+    }
+}
+
+#[tauri::command]
+fn open_path(path: String) -> Result<(), String> {
+    let mut cmd = Command::new("explorer.exe");
+    cmd.arg(&path);
+    no_window(&mut cmd);
+    cmd.spawn().map_err(|e| format!("打开目录失败: {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn path_exists(path: String) -> bool {
+    PathBuf::from(path).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_prefers_q4_k_m_and_skips_mmproj() {
+        let files = vec![
+            serde_json::json!({"type":"file","path":"m-Q8_0.gguf","size":900}),
+            serde_json::json!({"type":"file","path":"m-Q4_K_M.gguf","size":500}),
+            serde_json::json!({"type":"file","path":"mmproj-f16.gguf","size":100}),
+            serde_json::json!({"type":"directory","path":"sub"}),
+        ];
+        let (file, size, quant) = pick_gguf(&files).expect("应该挑出一个 gguf");
+        assert_eq!(file, "m-Q4_K_M.gguf");
+        assert_eq!(size, 500);
+        assert_eq!(quant, "Q4_K_M");
+    }
+
+    #[test]
+    fn url_encode_handles_cjk_and_space() {
+        assert_eq!(url_encode("Qwen3 8B"), "Qwen3%208B");
+        assert_eq!(url_encode("中文"), "%E4%B8%AD%E6%96%87");
+    }
+
+    /// 走真实 Hugging Face API，验证「搜索 → 选量化 → 拼下载链接」整条链路
+    #[test]
+    fn hub_search_returns_usable_entries() {
+        let tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("hub-test");
+        let results = hub_search_blocking(&tmp, "Qwen3-8B", 3).expect("检索失败");
+        assert!(!results.is_empty(), "应该有结果");
+        for e in &results {
+            assert!(e.file.to_lowercase().ends_with(".gguf"), "file={}", e.file);
+            assert!(e.size_gb > 0.1, "size={}", e.size_gb);
+            assert!(e.url.starts_with("https://huggingface.co/"), "url={}", e.url);
+            assert!(!e.quant.is_empty());
+        }
+    }
+
+    /// 精选目录钉死的仓库 → 精确文件（真实网络）
+    #[test]
+    fn hub_repo_file_resolves_pinned_repos() {
+        let tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("hub-test");
+        let cases = [
+            ("Qwen/Qwen3-14B-GGUF", "Q4_K_M", "q4_k_m"),
+            ("unsloth/gemma-3-12b-it-qat-GGUF", "Q4_K_M", "q4_k_m"),
+            ("unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF", "Q4_K_M", "q4_k_m"),
+            ("microsoft/phi-4-gguf", "Q4_K_M", ""),
+        ];
+        for (repo, quant, expect) in cases {
+            let r = hub_repo_file_blocking(&tmp, repo, quant)
+                .unwrap_or_else(|e| panic!("{} 解析失败: {}", repo, e));
+            assert!(r.file.to_lowercase().ends_with(".gguf"), "{} -> {}", repo, r.file);
+            assert!(r.size_gb > 0.1, "{} 体积异常: {}", repo, r.size_gb);
+            assert!(r.url.contains("/resolve/main/"), "url={}", r.url);
+            if !expect.is_empty() {
+                assert!(
+                    r.file.to_lowercase().contains(expect),
+                    "{} 选错量化: {}",
+                    repo,
+                    r.file
+                );
+            }
+        }
+    }
+
+    /// 走真实网络验证下载管线：启动 curl → 轮询进度 → .part 改名为正式文件
+    #[test]
+    fn download_pipeline_writes_file() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("dl-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+
+        let mut settings = Settings::default();
+        settings.models_dir = dir.to_string_lossy().to_string();
+
+        // 一个很小的公开文件，够验证管线
+        let url = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/.gitattributes".to_string();
+        download_model(settings, url, "test-download.txt".to_string(), 5000)
+            .expect("启动下载失败");
+
+        let mut finished = false;
+        for _ in 0..120 {
+            let p = download_progress();
+            if !p.active {
+                assert!(p.error.is_empty(), "下载出错: {}", p.error);
+                assert_eq!(p.file_name, "test-download.txt");
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(finished, "下载超时");
+
+        let final_path = dir.join("test-download.txt");
+        let len = fs::metadata(&final_path).expect("成品文件不存在").len();
+        assert!(len > 0, "文件为空");
+        assert!(
+            !dir.join("test-download.txt.part").exists(),
+            ".part 应该已被改名"
+        );
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            load_settings,
+            save_settings,
+            read_admin_token,
+            bootstrap,
+            probe_ports,
+            list_local_models,
+            list_ollama_models,
+            gpu_info,
+            engine_status,
+            install_engine,
+            hub_search,
+            hub_repo_file,
+            download_model,
+            download_progress,
+            cancel_download,
+            start_backend,
+            stop_backend,
+            start_gateway,
+            stop_gateway,
+            open_path,
+            path_exists,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Tauri 应用启动失败")
+        .run(|_app, event| {
+            // 退出时收掉自己拉起的子进程，避免留下孤儿进程
+            if let tauri::RunEvent::Exit = event {
+                stop_child(&BACKEND_CHILD);
+                stop_child(&GATEWAY_CHILD);
+            }
+        });
+}

@@ -1,0 +1,40 @@
+# ============ 运行时数据（含管理令牌/内部密钥/SQLite，绝不入库） ============
+data/
+
+# ============ 模型权重（GB 级，不入库） ============
+models/*.gguf
+models/*.bin
+models/*.safetensors
+models/*.ggml
+
+# ============ 内置推理引擎二进制与下载缓存（由应用自动下载） ============
+engine/llama-bin/
+engine/llama.cpp/
+engine/_dl/
+engine/_logs/
+engine/*.log
+
+# ============ 免安装工具链（cmake / ninja） ============
+tools/
+
+# ============ 依赖与包缓存 ============
+node_modules/
+_npmcache/
+
+# ============ 构建产物 ============
+client/dist/
+client/release/
+client/src-tauri/target/
+client/src-tauri/gen/schemas/
+gateway/dist/
+*.tsbuildinfo
+
+# ============ 已废弃的并行实现（见 desktop/SUPERSEDED.md） ============
+desktop/
+
+# ============ 临时文件 ============
+_*.png
+_*.log
+*.log
+.DS_Store
+Thumbs.db

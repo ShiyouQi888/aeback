@@ -1,0 +1,136 @@
+import { invoke } from '@tauri-apps/api/core';
+
+/** 浏览器里跑（npm run dev）时没有 Tauri 运行时，相关功能要优雅降级 */
+export const inTauri =
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in (window as unknown as Record<string, unknown>);
+
+export interface Settings {
+  root: string;
+  modelsDir: string;
+  ollamaModelsDir: string;
+  ollamaPath: string;
+  gatewayPort: number;
+  backendPort: number;
+  /** "llama" = 应用自带 llama-server；"ollama" = 外部 Ollama */
+  engine: 'llama' | 'ollama';
+  engineDir: string;
+  modelFile: string;
+  modelAlias: string;
+  ctxSize: number;
+  gpuLayers: number;
+}
+
+export interface EngineStatus {
+  kind: string;
+  installed: boolean;
+  exePath: string;
+  version: string;
+  modelFile: string;
+  modelAlias: string;
+  /** ggml-cuda.dll 是否存在 */
+  cudaBackend: boolean;
+  /** 引擎目录占用 GB */
+  sizeGb: number;
+}
+
+/** 引擎变体：auto 自动挑选 */
+export type EngineVariant = 'auto' | 'cuda13' | 'cuda12' | 'vulkan' | 'cpu';
+
+/** 模型广场：Hugging Face 检索结果（已选好量化文件） */
+export interface HubResult {
+  repo: string;
+  downloads: number;
+  likes: number;
+  file: string;
+  sizeGb: number;
+  quant: string;
+  url: string;
+}
+
+export interface DownloadProgress {
+  active: boolean;
+  fileName: string;
+  receivedBytes: number;
+  totalBytes: number;
+  error: string;
+}
+
+export interface Bootstrap {
+  settings: Settings;
+  adminToken: string;
+  lanIp: string;
+  gatewayRunning: boolean;
+  backendRunning: boolean;
+  gatewayManaged: boolean;
+  backendManaged: boolean;
+  gatewayMode: 'dist' | 'tsx' | 'missing';
+  gatewayUrl: string;
+  upstreamUrl: string;
+}
+
+export interface Ports {
+  gateway: boolean;
+  backend: boolean;
+}
+
+export interface LocalModel {
+  name: string;
+  fileName: string;
+  sizeGb: number;
+  path: string;
+}
+
+export interface OllamaModel {
+  name: string;
+  sizeGb: number;
+  digest: string;
+}
+
+export interface GpuInfo {
+  name: string;
+  memoryTotalMb: number;
+  memoryUsedMb: number;
+  utilization: number;
+  driver: string;
+}
+
+export interface ActionReport {
+  ok: boolean;
+  message: string;
+}
+
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri) throw new Error('浏览器预览模式不支持本地操作，请在桌面端使用');
+  return invoke<T>(cmd, args);
+}
+
+export const native = {
+  bootstrap: () => call<Bootstrap>('bootstrap'),
+  loadSettings: () => call<Settings>('load_settings'),
+  saveSettings: (settings: Settings) => call<Settings>('save_settings', { settings }),
+  readAdminToken: (root: string) => call<string>('read_admin_token', { root }),
+  probePorts: (settings: Settings) => call<Ports>('probe_ports', { settings }),
+  listLocalModels: (modelsDir: string) => call<LocalModel[]>('list_local_models', { modelsDir }),
+  listOllamaModels: (ollamaModelsDir: string) =>
+    call<OllamaModel[]>('list_ollama_models', { ollamaModelsDir }),
+  gpu: () => call<GpuInfo>('gpu_info'),
+  engineStatus: (settings: Settings) => call<EngineStatus>('engine_status', { settings }),
+  installEngine: (settings: Settings, variant: EngineVariant) =>
+    call<ActionReport>('install_engine', { settings, variant }),
+
+  /* 模型广场在线检索与下载 */
+  hubSearch: (query: string, limit?: number) => call<HubResult[]>('hub_search', { query, limit }),
+  /** 按钉死的仓库 + 量化取精确文件（精选目录一键下载用） */
+  hubRepoFile: (repo: string, quant: string) =>
+    call<HubResult>('hub_repo_file', { repo, quant }),
+  downloadModel: (settings: Settings, url: string, fileName: string, totalBytes: number) =>
+    call<ActionReport>('download_model', { settings, url, fileName, totalBytes }),
+  downloadProgress: () => call<DownloadProgress>('download_progress'),
+  cancelDownload: () => call<ActionReport>('cancel_download'),
+  startBackend: (settings: Settings) => call<ActionReport>('start_backend', { settings }),
+  stopBackend: (settings: Settings) => call<ActionReport>('stop_backend', { settings }),
+  startGateway: (settings: Settings) => call<ActionReport>('start_gateway', { settings }),
+  stopGateway: (settings: Settings) => call<ActionReport>('stop_gateway', { settings }),
+  openPath: (path: string) => call<void>('open_path', { path }),
+  pathExists: (path: string) => call<boolean>('path_exists', { path }),
+};

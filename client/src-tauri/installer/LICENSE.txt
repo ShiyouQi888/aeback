@@ -1,0 +1,27 @@
+Aeback — 本地推理控制台
+本地推理控制台 / Local inference console
+
+本软件在本地运行，不会把对话内容或模型文件上传到任何服务器。
+This software runs entirely on your machine and never uploads your chats or model files.
+
+请在使用前了解以下几点 / Please note:
+
+1. 模型与算力由本机提供，输出质量取决于所选模型，不保证准确性。
+   Inference runs locally; output quality depends on the model you load and is not guaranteed.
+
+2. 本软件按「现状」提供，不附带任何明示或暗示的担保。
+   Provided "as is", without warranty of any kind.
+
+3. 局域网内网关使用 HTTP 明文，请勿直接暴露到公网。
+   The LAN gateway uses plain HTTP — do not expose it to the public internet.
+
+4. 内置推理引擎来自 llama.cpp（MIT 许可），版权归其作者所有。
+   The bundled inference engine is llama.cpp (MIT licensed), copyright its authors.
+
+5. 你加载的模型文件可能附带各自的许可证，请自行遵守。
+   Models you load may carry their own licenses; comply with them.
+
+安装即表示你已阅读并接受以上说明。
+By installing you acknowledge the notes above.
+
+Aeback 0.2.0

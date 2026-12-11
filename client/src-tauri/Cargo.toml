@@ -1,0 +1,20 @@
+[package]
+name = "lan-llm-client"
+version = "0.2.0"
+description = "Tauri 2 客户端"
+authors = ["local"]
+edition = "2021"
+rust-version = "1.92"
+
+[lib]
+name = "lan_llm_client_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
