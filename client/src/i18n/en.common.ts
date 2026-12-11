@@ -1,4 +1,4 @@
-import type { Dict } from './index';
+﻿import type { Dict } from './index';
 
 export const en: Dict = {
   /* Shell */
@@ -119,4 +119,10 @@ export const en: Dict = {
   'update.releasePage': 'Open release page',
   'update.notes': "What's new",
   'update.badge': 'v{version} available',
+  'update.inAppDownload': 'Download & run installer',
+  'update.inAppHint': 'Downloads to your Downloads folder and launches it — no browser needed',
+  'update.downloading': 'Downloading update…',
+  'update.savedTo': 'Saved to: {path}',
+  'update.downloadFailed': 'Update download failed: {detail}',
+  'update.noAsset': 'This release has no installer asset — open the release page to download manually',
 };

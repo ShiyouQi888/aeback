@@ -1,4 +1,4 @@
-use std::env;
+﻿use std::env;
 use std::fs;
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -1903,6 +1903,126 @@ fn open_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 用户下载目录（更新安装包放这里）
+fn downloads_dir() -> PathBuf {
+    match env::var("USERPROFILE") {
+        Ok(home) if !home.is_empty() => PathBuf::from(home).join("Downloads"),
+        _ => env::temp_dir(),
+    }
+}
+
+/// 应用内下载更新安装包到「下载」目录，返回本地路径。
+/// 不依赖浏览器打开 —— window.open 在 webview 里是空操作，这是更可靠的通路。
+#[tauri::command]
+async fn download_update(app: tauri::AppHandle, url: String, file_name: String) -> Result<String, String> {
+    if !is_allowed_url(&url) {
+        return Err(format!("更新地址非法：{}", url));
+    }
+    let lower = file_name.to_lowercase();
+    if !(lower.ends_with(".exe") || lower.ends_with(".msi")) {
+        return Err(format!("只支持下载 exe/msi 安装包，收到：{}", file_name));
+    }
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || download_update_blocking(&tmp, &url, &file_name))
+        .await
+        .map_err(|e| format!("下载线程异常: {}", e))?
+}
+
+fn download_update_blocking(cache: &Path, url: &str, file_name: &str) -> Result<String, String> {
+    // 优先放用户「下载」目录（用户能直接找到），不可写时退回应用缓存
+    let candidates = [downloads_dir(), cache.join("updates")];
+
+    let mut errors: Vec<String> = Vec::new();
+    for dir in candidates {
+        if let Err(e) = fs::create_dir_all(&dir) {
+            errors.push(format!("{}: 无法创建目录 ({})", dir.display(), e));
+            continue;
+        }
+        let dest = dir.join(file_name);
+        let part = dir.join(format!("{}.part", file_name));
+        // 更新包不大，每次都重下，避免上一次失败的残留影响
+        let _ = fs::remove_file(&part);
+
+        let mut cmd = Command::new("curl.exe");
+        cmd.args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--retry",
+            "3",
+            "--connect-timeout",
+            "20",
+            "-o",
+        ])
+        .arg(&part)
+        .arg(url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        no_window(&mut cmd);
+
+        let status = match cmd.status() {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(format!("{}: 启动 curl 失败 ({})", dir.display(), e));
+                continue;
+            }
+        };
+        if !status.success() {
+            errors.push(format!(
+                "{}: curl 退出码 {:?}",
+                dir.display(),
+                status.code()
+            ));
+            let _ = fs::remove_file(&part);
+            continue;
+        }
+        if let Err(e) = fs::rename(&part, &dest) {
+            errors.push(format!("{}: 重命名失败 ({})", dir.display(), e));
+            continue;
+        }
+        return Ok(dest.to_string_lossy().to_string());
+    }
+
+    Err(format!("下载更新包失败：{}", errors.join("；")))
+}
+
+/// 启动刚下载好的安装包（只允许「下载」目录或应用缓存里的 exe/msi）
+#[tauri::command]
+fn launch_installer(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    let canon = target
+        .canonicalize()
+        .map_err(|e| format!("安装包不存在: {}", e))?;
+
+    let ext = canon
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if ext != "exe" && ext != "msi" {
+        return Err("只允许运行 exe/msi 安装包".into());
+    }
+
+    // 允许的位置：用户「下载」目录，或我们的应用缓存（Downloads 不可写时的退路）
+    let mut allowed = vec![downloads_dir()];
+    if let Ok(cache) = std::env::var("LOCALAPPDATA") {
+        allowed.push(PathBuf::from(cache).join("com.lan-llm.client"));
+    }
+    let ok = allowed
+        .iter()
+        .filter_map(|d| d.canonicalize().ok())
+        .any(|d| canon.starts_with(&d));
+    if !ok {
+        return Err(format!("拒绝运行该路径的安装包：{}", canon.display()));
+    }
+
+    let mut cmd = Command::new(&canon);
+    no_window(&mut cmd);
+    cmd.spawn().map_err(|e| format!("启动安装包失败: {}", e))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn path_exists(path: String) -> bool {
     PathBuf::from(path).exists()
@@ -2003,6 +2123,23 @@ mod tests {
             info.download_url
         );
         assert!(!info.notes.is_empty(), "应带回更新内容");
+    }
+
+    /// 应用内更新下载：真实拉取 GitHub Release 的安装包，校验落地文件是 Windows 可执行文件
+    #[test]
+    fn download_update_writes_installer_to_downloads() {
+        let url = "https://github.com/ShiyouQi888/aeback/releases/download/v0.6.1/Aeback_0.6.1_x64-setup.exe";
+        let name = "Aeback_0.6.1_x64-setup.exe";
+        let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+
+        let path = download_update_blocking(&cache, url, name).expect("下载更新包失败");
+        let meta = fs::metadata(&path).expect("安装包没落地");
+        assert!(meta.len() > 1_000_000, "安装包体积异常: {}", meta.len());
+
+        let head = fs::read(&path).expect("读取安装包失败");
+        assert_eq!(&head[..2], b"MZ", "不是 Windows 可执行文件");
+
+        let _ = fs::remove_file(&path);
     }
 
     /// 外链白名单：拒绝 file:// 与本地路径，防止被当成启动器
@@ -2220,6 +2357,8 @@ pub fn run() {
             stop_gateway,
             open_path,
             open_url,
+            download_update,
+            launch_installer,
             path_exists,
         ])
         .build(tauri::generate_context!())

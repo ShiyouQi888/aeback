@@ -1,4 +1,4 @@
-import type { Dict } from './index';
+﻿import type { Dict } from './index';
 
 export const zh: Dict = {
   /* 应用壳 */
@@ -118,4 +118,10 @@ export const zh: Dict = {
   'update.releasePage': '打开发布页',
   'update.notes': '更新内容',
   'update.badge': 'v{version} 可用',
+  'update.inAppDownload': '下载并运行安装包',
+  'update.inAppHint': '自动下载到「下载」目录并启动安装程序，不需要浏览器',
+  'update.downloading': '正在下载更新…',
+  'update.savedTo': '已保存到：{path}',
+  'update.downloadFailed': '下载更新失败：{detail}',
+  'update.noAsset': '该版本没有提供安装包，请打开发布页手动下载',
 };

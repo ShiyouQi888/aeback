@@ -162,5 +162,10 @@ export const native = {
   openPath: (path: string) => call<void>('open_path', { path }),
   /** 用系统浏览器打开外链（webview 会拦截 window.open，必须走这里） */
   openUrl: (url: string) => call<void>('open_url', { url }),
+  /** 应用内下载更新包到「下载」目录，返回本地路径 */
+  downloadUpdate: (url: string, fileName: string) =>
+    call<string>('download_update', { url, fileName }),
+  /** 运行刚下载好的安装包 */
+  launchInstaller: (path: string) => call<void>('launch_installer', { path }),
   pathExists: (path: string) => call<boolean>('path_exists', { path }),
 };

@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
+﻿import { useEffect, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../store/app';
 import { useSystemStore } from '../store/system';
 import { useUiStore, type ThemeMode } from '../store/ui';
 import { useT } from '../i18n';
-import { inTauri } from '../api/tauri';
+import { inTauri, native } from '../api/tauri';
 import { MarkdownView } from '../components/Markdown';
 import { openExternal } from '../lib/openExternal';
 import type { Settings } from '../api/tauri';
@@ -20,6 +20,28 @@ export function SettingsPage() {
   const { settings, engine, localModels, message, error, saveSettings, autoFillToken, refreshModels } =
     useSystemStore();
   const { update, checkingUpdate, updateError, checkUpdate } = useSystemStore();
+  const [busyUpdate, setBusyUpdate] = useState(false);
+  const [updateMessage, setUpdateMessage] = useState('');
+
+  /** 应用内下载更新包 → 直接启动安装程序（不依赖浏览器） */
+  const downloadAndRunUpdate = async () => {
+    if (!update?.downloadUrl) {
+      setUpdateMessage(t('update.noAsset'));
+      return;
+    }
+    setBusyUpdate(true);
+    setUpdateMessage('');
+    try {
+      const fileName = update.downloadUrl.split('/').pop() ?? `Aeback_${update.latest}_setup.exe`;
+      const saved = await native.downloadUpdate(update.downloadUrl, fileName);
+      setUpdateMessage(t('update.savedTo', { path: saved }));
+      await native.launchInstaller(saved);
+    } catch (e) {
+      setUpdateMessage(t('update.downloadFailed', { detail: String(e) }));
+    } finally {
+      setBusyUpdate(false);
+    }
+  };
   const { theme, lang, setTheme, setLang } = useUiStore();
   const t = useT();
 
@@ -350,7 +372,17 @@ export function SettingsPage() {
             <div className="btn-row" style={{ marginTop: 12 }}>
               <button
                 className="btn btn-primary btn-sm"
-                onClick={() => openExternal(update.downloadUrl || update.htmlUrl)}
+                disabled={busyUpdate || !inTauri}
+                onClick={() => void downloadAndRunUpdate()}
+                title={!inTauri ? t('common.browserMode') : t('update.inAppHint')}
+              >
+                {busyUpdate ? t('update.downloading') : t('update.inAppDownload')}
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() =>
+                  openExternal(update.downloadUrl || update.htmlUrl)
+                }
               >
                 {t('update.download')}
               </button>
@@ -361,6 +393,11 @@ export function SettingsPage() {
                 {t('update.releasePage')}
               </button>
             </div>
+            {updateMessage && (
+              <div className="muted" style={{ marginTop: 8 }}>
+                {updateMessage}
+              </div>
+            )}
           </div>
         )}
 

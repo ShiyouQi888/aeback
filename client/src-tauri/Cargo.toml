@@ -1,6 +1,6 @@
 [package]
 name = "lan-llm-client"
-version = "0.6.1"
+version = "0.6.2"
 description = "Tauri 2 客户端"
 authors = ["local"]
 edition = "2021"
