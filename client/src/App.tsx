@@ -49,7 +49,7 @@ export default function App() {
     }
   });
   const { config, client } = useAppStore();
-  const { init: initSystem, refreshPorts, gatewayRunning } = useSystemStore();
+  const { init: initSystem, refreshPorts, gatewayRunning, update } = useSystemStore();
   const { resolved, toggleTheme } = useUiStore();
   const t = useT();
 
@@ -164,6 +164,20 @@ export default function App() {
             {n.id === 'keys' && keyCount !== null && keyCount > 0 && <span className="badge">{keyCount}</span>}
           </button>
         ))}
+
+        {update?.hasUpdate && (
+          <button
+            className="collapse-btn"
+            onClick={() => go('settings')}
+            title={t('update.available')}
+            style={{ color: 'var(--accent)' }}
+          >
+            <span style={{ fontSize: 12 }}>⬆</span>
+            <span className="collapse-label">
+              {t('update.badge', { version: update.latest })}
+            </span>
+          </button>
+        )}
 
         <button className="collapse-btn" onClick={toggleTheme} title={t('app.themeToggle')}>
           <span style={{ fontSize: 13 }}>{resolved === 'dark' ? '☀' : '☾'}</span>

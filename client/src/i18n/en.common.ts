@@ -106,4 +106,17 @@ export const en: Dict = {
   'about.version': 'Version',
   'about.buildTime': 'Built',
   'about.note': 'Everything runs locally — chats and model files never leave this machine.',
+
+  /* Update */
+  'update.check': 'Check for updates',
+  'update.checking': 'Checking…',
+  'update.available': 'Update available',
+  'update.upToDate': 'You are on the latest version',
+  'update.failed': 'Update check failed: {detail}',
+  'update.latest': 'Latest',
+  'update.published': 'Published {date}',
+  'update.download': 'Download installer',
+  'update.releasePage': 'Open release page',
+  'update.notes': "What's new",
+  'update.badge': 'v{version} available',
 };

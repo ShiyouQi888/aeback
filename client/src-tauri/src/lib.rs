@@ -1030,6 +1030,120 @@ fn cancel_download() -> Result<ActionReport, String> {
     })
 }
 
+/* ---------------- 更新检查（GitHub Releases） ---------------- */
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current: String,
+    pub latest: String,
+    pub has_update: bool,
+    pub name: String,
+    pub notes: String,
+    pub published_at: String,
+    pub html_url: String,
+    pub download_url: String,
+}
+
+/// 把 "v0.3.0" 解析成 (0,3,0)；解析不出来返回 None
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let s = raw.trim().trim_start_matches(['v', 'V']);
+    let core = s.split(['-', '+']).next()?;
+    let mut it = core.split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next()?.parse().ok()?;
+    let patch = it.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle, current: String) -> Result<UpdateInfo, String> {
+    let tmp = app_cache_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || check_update_blocking(&tmp, &current))
+        .await
+        .map_err(|e| format!("更新检查线程异常: {}", e))?
+}
+
+fn check_update_blocking(cache: &Path, current: &str) -> Result<UpdateInfo, String> {
+    let dir = cache.join("update");
+    let _ = fs::create_dir_all(&dir);
+    let json_path = dir.join("latest.json");
+
+    curl_download(
+        "https://api.github.com/repos/ShiyouQi888/aeback/releases/latest",
+        &json_path,
+    )
+    .map_err(|e| format!("检查更新失败（可能是网络或 GitHub 限流）：{}", e))?;
+
+    let text = fs::read_to_string(&json_path).map_err(|e| format!("读取版本信息失败: {}", e))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("解析版本信息失败: {}", e))?;
+
+    if let Some(msg) = json.get("message").and_then(|m| m.as_str()) {
+        return Err(format!("GitHub 返回：{}", msg));
+    }
+
+    let tag = json
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    if latest.is_empty() {
+        return Err("没有解析到版本号".into());
+    }
+
+    let has_update = match (parse_semver(current), parse_semver(&latest)) {
+        (Some(cur), Some(new)) => new > cur,
+        _ => latest != current,
+    };
+
+    // 优先给安装包，其次 MSI，最后免安装
+    let mut download_url = String::new();
+    if let Some(assets) = json.get("assets").and_then(|a| a.as_array()) {
+        let pick = |needle: &str| -> Option<String> {
+            assets.iter().find_map(|a| {
+                let name = a.get("name")?.as_str()?;
+                if !name.to_lowercase().contains(needle) {
+                    return None;
+                }
+                a.get("browser_download_url")?.as_str().map(|s| s.to_string())
+            })
+        };
+        download_url = pick("-setup.exe")
+            .or_else(|| pick(".msi"))
+            .or_else(|| pick("portable"))
+            .unwrap_or_default();
+    }
+
+    Ok(UpdateInfo {
+        current: current.to_string(),
+        latest,
+        has_update,
+        name: json
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("新版本")
+            .to_string(),
+        notes: json
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        published_at: json
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        html_url: json
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("https://github.com/ShiyouQi888/aeback/releases")
+            .to_string(),
+        download_url,
+    })
+}
+
 /* ---------------- 内置推理引擎（llama.cpp）---------------- */
 
 fn llama_exe(settings: &Settings) -> PathBuf {
@@ -1522,6 +1636,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn semver_parsing() {
+        assert_eq!(parse_semver("v0.3.0"), Some((0, 3, 0)));
+        assert_eq!(parse_semver("1.2.3-rc1"), Some((1, 2, 3)));
+        assert_eq!(parse_semver("0.2.10"), Some((0, 2, 10)));
+        assert!(parse_semver("garbage").is_none());
+        // 语义版本比较：0.2.10 > 0.2.9
+        assert!(parse_semver("0.2.10").unwrap() > parse_semver("0.2.9").unwrap());
+    }
+
+    /// 真实调用 GitHub Releases：拿一个很旧的版本号，应该报告有更新并带回更新内容
+    #[test]
+    fn check_update_reports_newer_release() {
+        let tmp = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("update-test");
+        let info = check_update_blocking(&tmp, "0.1.0").expect("检查更新失败");
+        assert!(info.has_update, "0.1.0 应该检测到更新");
+        assert!(!info.latest.is_empty());
+        assert!(info.html_url.starts_with("https://github.com/"));
+        assert!(
+            info.download_url.contains("-setup.exe") || info.download_url.contains(".msi"),
+            "应带回安装包下载链接，实际: {}",
+            info.download_url
+        );
+        assert!(!info.notes.is_empty(), "应带回更新内容");
+    }
+
     /// 走真实网络验证下载管线：启动 curl → 轮询进度 → .part 改名为正式文件
     #[test]
     fn download_pipeline_writes_file() {
@@ -1579,6 +1721,7 @@ pub fn run() {
             install_engine,
             hub_search,
             hub_repo_file,
+            check_update,
             download_model,
             download_progress,
             cancel_download,

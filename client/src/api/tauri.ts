@@ -55,6 +55,18 @@ export interface DownloadProgress {
   error: string;
 }
 
+/** GitHub Releases 的更新信息 */
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  name: string;
+  notes: string;
+  publishedAt: string;
+  htmlUrl: string;
+  downloadUrl: string;
+}
+
 export interface Bootstrap {
   settings: Settings;
   adminToken: string;
@@ -127,6 +139,9 @@ export const native = {
     call<ActionReport>('download_model', { settings, url, fileName, totalBytes }),
   downloadProgress: () => call<DownloadProgress>('download_progress'),
   cancelDownload: () => call<ActionReport>('cancel_download'),
+
+  /* 更新检查 */
+  checkUpdate: (current: string) => call<UpdateInfo>('check_update', { current }),
   startBackend: (settings: Settings) => call<ActionReport>('start_backend', { settings }),
   stopBackend: (settings: Settings) => call<ActionReport>('stop_backend', { settings }),
   startGateway: (settings: Settings) => call<ActionReport>('start_gateway', { settings }),

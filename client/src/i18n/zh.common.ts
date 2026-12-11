@@ -105,4 +105,17 @@ export const zh: Dict = {
   'about.version': '版本',
   'about.buildTime': '构建时间',
   'about.note': '全部在本机运行：对话与模型文件不会上传到任何服务器。',
+
+  /* 更新 */
+  'update.check': '检查更新',
+  'update.checking': '检查中…',
+  'update.available': '发现新版本',
+  'update.upToDate': '已是最新版本',
+  'update.failed': '检查更新失败：{detail}',
+  'update.latest': '最新版本',
+  'update.published': '发布于 {date}',
+  'update.download': '下载安装包',
+  'update.releasePage': '打开发布页',
+  'update.notes': '更新内容',
+  'update.badge': 'v{version} 可用',
 };

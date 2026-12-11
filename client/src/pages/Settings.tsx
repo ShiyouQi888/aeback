@@ -5,6 +5,7 @@ import { useSystemStore } from '../store/system';
 import { useUiStore, type ThemeMode } from '../store/ui';
 import { useT } from '../i18n';
 import { inTauri } from '../api/tauri';
+import { MarkdownView } from '../components/Markdown';
 import type { Settings } from '../api/tauri';
 
 const THEMES: Array<{ id: ThemeMode; key: string }> = [
@@ -17,6 +18,7 @@ export function SettingsPage() {
   const { config, setConfig } = useAppStore();
   const { settings, engine, localModels, message, error, saveSettings, autoFillToken, refreshModels } =
     useSystemStore();
+  const { update, checkingUpdate, updateError, checkUpdate } = useSystemStore();
   const { theme, lang, setTheme, setLang } = useUiStore();
   const t = useT();
 
@@ -281,7 +283,16 @@ export function SettingsPage() {
       <div className="card">
         <div className="card-title">
           {t('about.title')} <span className="sub">{t('app.name')}</span>
+          <button
+            className="btn btn-ghost btn-sm"
+            style={{ marginLeft: 14 }}
+            disabled={checkingUpdate || !inTauri}
+            onClick={() => void checkUpdate()}
+          >
+            {checkingUpdate ? t('update.checking') : t('update.check')}
+          </button>
         </div>
+
         <div style={{ display: 'flex', gap: 32, flexWrap: 'wrap' }}>
           <div>
             <div className="muted" style={{ fontSize: 11 }}>
@@ -298,6 +309,68 @@ export function SettingsPage() {
             <div className="mono">{new Date(__BUILD_TIME__).toLocaleString()}</div>
           </div>
         </div>
+
+        {updateError && <div className="error">{updateError}</div>}
+
+        {update && update.hasUpdate && (
+          <div className="notice" style={{ marginTop: 14 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <strong>{t('update.available')}</strong>
+              <span className="pill on">v{update.latest}</span>
+              {update.publishedAt && (
+                <span className="muted">
+                  {t('update.published', {
+                    date: new Date(update.publishedAt).toLocaleDateString(),
+                  })}
+                </span>
+              )}
+            </div>
+
+            {update.notes && (
+              <div style={{ marginTop: 10 }}>
+                <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>
+                  {t('update.notes')}
+                </div>
+                <div
+                  className="card"
+                  style={{
+                    background: 'var(--surface-2)',
+                    padding: '10px 14px',
+                    maxHeight: 240,
+                    overflowY: 'auto',
+                    marginBottom: 0,
+                  }}
+                >
+                  <MarkdownView source={update.notes} />
+                </div>
+              </div>
+            )}
+
+            <div className="btn-row" style={{ marginTop: 12 }}>
+              <button
+                className="btn btn-primary btn-sm"
+                onClick={() =>
+                  window.open(update.downloadUrl || update.htmlUrl, '_blank', 'noopener')
+                }
+              >
+                {t('update.download')}
+              </button>
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => window.open(update.htmlUrl, '_blank', 'noopener')}
+              >
+                {t('update.releasePage')}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {update && !update.hasUpdate && (
+          <div className="muted" style={{ marginTop: 12 }}>
+            ✓ {t('update.upToDate')}（v{update.latest}）
+          </div>
+        )}
+
         <div className="muted" style={{ marginTop: 12 }}>
           {t('about.note')}
         </div>

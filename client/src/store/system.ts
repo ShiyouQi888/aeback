@@ -7,6 +7,7 @@ import type {
   LocalModel,
   OllamaModel,
   Settings,
+  UpdateInfo,
 } from '../api/tauri';
 import { useAppStore } from './app';
 import { currentLang, translate } from '../i18n';
@@ -25,6 +26,9 @@ interface SystemState {
   ollamaModels: OllamaModel[];
   engine: EngineStatus | null;
   gpu: GpuInfo | null;
+  update: UpdateInfo | null;
+  checkingUpdate: boolean;
+  updateError: string;
   busy: string;
   message: string;
   /** Rust 侧返回的原始说明（中文），作为补充信息展示 */
@@ -39,6 +43,8 @@ interface SystemState {
   autoFillToken: () => Promise<void>;
   toggleService: (which: 'gateway' | 'backend') => Promise<void>;
   installEngine: (variant?: EngineVariant) => Promise<void>;
+  /** 检查更新；silent=true 时不弹错误（启动时静默检查用） */
+  checkUpdate: (silent?: boolean) => Promise<void>;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -46,6 +52,45 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** 用当前语言取词（store 里不能用 hook） */
 const tr = (key: string, vars?: Record<string, string | number>) =>
   translate(currentLang(), key, vars);
+
+/** 浏览器预览用：GitHub API 允许跨域，直接 fetch（桌面端走 Rust 的 curl） */
+async function fetchUpdateInfo(current: string): Promise<UpdateInfo> {
+  const res = await fetch(
+    'https://api.github.com/repos/ShiyouQi888/aeback/releases/latest',
+    { headers: { Accept: 'application/vnd.github+json' } },
+  );
+  if (!res.ok) throw new Error(`GitHub 返回 ${res.status}`);
+  const json = (await res.json()) as {
+    tag_name?: string;
+    name?: string;
+    body?: string;
+    published_at?: string;
+    html_url?: string;
+    assets?: Array<{ name?: string; browser_download_url?: string }>;
+  };
+  const latest = (json.tag_name ?? '').replace(/^v/i, '');
+  const parse = (v: string) => {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.replace(/^v/i, ''));
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const cur = parse(current);
+  const nxt = parse(latest);
+  const hasUpdate = cur && nxt ? (nxt[0] - cur[0] || nxt[1] - cur[1] || nxt[2] - cur[2]) > 0 : latest !== current;
+
+  const assets = json.assets ?? [];
+  const pick = (needle: string) =>
+    assets.find((a) => a.name?.toLowerCase().includes(needle))?.browser_download_url ?? '';
+  return {
+    current,
+    latest,
+    hasUpdate,
+    name: json.name ?? latest,
+    notes: json.body ?? '',
+    publishedAt: json.published_at ?? '',
+    htmlUrl: json.html_url ?? 'https://github.com/ShiyouQi888/aeback/releases',
+    downloadUrl: pick('-setup.exe') || pick('.msi') || pick('portable'),
+  };
+}
 
 export const useSystemStore = create<SystemState>((set, get) => ({
   ready: false,
@@ -61,6 +106,9 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   ollamaModels: [],
   engine: null,
   gpu: null,
+  update: null,
+  checkingUpdate: false,
+  updateError: '',
   busy: '',
   message: '',
   detail: '',
@@ -70,6 +118,7 @@ export const useSystemStore = create<SystemState>((set, get) => ({
   init: async () => {
     if (!inTauri) {
       set({ ready: true });
+      void get().checkUpdate(true);
       return;
     }
     try {
@@ -96,6 +145,8 @@ export const useSystemStore = create<SystemState>((set, get) => ({
       await get().refreshModels();
       await get().refreshEngine();
       native.gpu().then((gpu) => set({ gpu })).catch(() => set({ gpu: null }));
+      // 启动时静默检查更新（失败不打扰用户）
+      void get().checkUpdate(true);
     } catch (e) {
       set({ ready: true, error: tr('msg.failed', { detail: String(e) }) });
     }
@@ -185,6 +236,23 @@ export const useSystemStore = create<SystemState>((set, get) => ({
       set({ adminToken: token, message: tr('msg.tokenAutoFilled'), detail: '' });
     } catch (e) {
       set({ error: tr('msg.tokenReadFailed', { detail: String(e) }) });
+    }
+  },
+
+  /** 检查 GitHub Releases 是否有新版本 */
+  checkUpdate: async (silent = false) => {
+    if (get().checkingUpdate) return;
+    set({ checkingUpdate: true, updateError: '' });
+    try {
+      const info = inTauri
+        ? await native.checkUpdate(__APP_VERSION__)
+        : await fetchUpdateInfo(__APP_VERSION__);
+      set({ update: info });
+    } catch (e) {
+      if (silent) set({ updateError: '' });
+      else set({ updateError: tr('update.failed', { detail: String(e) }) });
+    } finally {
+      set({ checkingUpdate: false });
     }
   },
 
