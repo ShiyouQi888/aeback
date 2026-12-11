@@ -77,6 +77,8 @@ export const zh: Dict = {
   'hub.online.emptyDesc': '换个关键词试试，或稍后再搜（Hugging Face 可能限流）',
   'hub.online.searchFailed': '搜索失败：{detail}',
   'hub.online.download': '下载',
+  'hub.download.retrying': '重连中 {attempt}/{max}',
+  'hub.download.interrupted': '下载中断，已下载部分已保留；再次点击「下载」会从断点继续',
   'hub.catalog.download': '下载',
   'hub.catalog.resolving': '解析中…',
   'hub.catalog.title': '下载中',

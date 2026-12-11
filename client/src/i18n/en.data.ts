@@ -80,6 +80,9 @@ export const en: Dict = {
     'Try another keyword, or retry later (Hugging Face may be rate limiting)',
   'hub.online.searchFailed': 'Search failed: {detail}',
   'hub.online.download': 'Download',
+  'hub.download.retrying': 'Reconnecting {attempt}/{max}',
+  'hub.download.interrupted':
+    'Download interrupted — partial data kept. Click Download again to resume where it stopped.',
   'hub.catalog.download': 'Download',
   'hub.catalog.resolving': 'Resolving…',
   'hub.catalog.title': 'Downloading',

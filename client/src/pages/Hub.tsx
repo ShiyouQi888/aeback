@@ -231,7 +231,8 @@ export function HubPage() {
       stopPolling();
       setProgress(null);
       setSpeedMps(null);
-      setDownloadError(t('hub.online.downloadFailed', { detail: p.error }));
+      // 中断时提示可以续传（Rust 侧已保留 .part，再次点击会 -C - 续传）
+      setDownloadError(t('hub.download.interrupted'));
       return;
     }
 
@@ -277,6 +278,9 @@ export function HubPage() {
       receivedBytes: 0,
       totalBytes: 0,
       error: '',
+      attempt: 1,
+      maxAttempts: 8,
+      status: 'running',
     });
     activeFileRef.current = r.file;
     startedAtRef.current = Date.now();
@@ -864,10 +868,19 @@ export function HubPage() {
                                         })
                                       : t('hub.online.starting')}
                                 </span>
-                                {speedMps !== null && (
+                                {rowProgress.status === 'retrying' ? (
                                   <span className="muted">
-                                    {t('hub.online.speed', { speed: speedMps.toFixed(1) })}
+                                    {t('hub.download.retrying', {
+                                      attempt: rowProgress.attempt,
+                                      max: rowProgress.maxAttempts,
+                                    })}
                                   </span>
+                                ) : (
+                                  speedMps !== null && (
+                                    <span className="muted">
+                                      {t('hub.online.speed', { speed: speedMps.toFixed(1) })}
+                                    </span>
+                                  )
                                 )}
                               </div>
                               <div className="bar">

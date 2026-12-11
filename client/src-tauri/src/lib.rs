@@ -1,8 +1,9 @@
-use std::env;
+﻿use std::env;
 use std::fs;
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -671,18 +672,56 @@ pub struct DownloadProgress {
     pub received_bytes: u64,
     pub total_bytes: u64,
     pub error: String,
+    /// 当前第几次尝试（从 1 开始）
+    pub attempt: u32,
+    pub max_attempts: u32,
+    /// running | retrying | done | error | cancelled
+    pub status: String,
 }
 
-struct DlJob {
+/// 下载任务状态：后台线程推进，前端轮询读取
+struct DlState {
     file_name: String,
     part_path: PathBuf,
     final_path: PathBuf,
     total: u64,
-    child: Child,
+    active: bool,
+    attempt: u32,
+    max_attempts: u32,
+    status: String,
     error: String,
+    /// 当前 curl 进程 pid，取消时用它结束进程
+    pid: u32,
 }
 
-static DOWNLOAD: Mutex<Option<DlJob>> = Mutex::new(None);
+static DOWNLOAD: Mutex<Option<DlState>> = Mutex::new(None);
+static DOWNLOAD_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// 单个任务最多重试次数（每次都用 `-C -` 从已下载处续传）
+const DL_MAX_ATTEMPTS: u32 = 8;
+
+fn dl_update<F: FnOnce(&mut DlState)>(f: F) {
+    if let Ok(mut guard) = DOWNLOAD.lock() {
+        if let Some(state) = guard.as_mut() {
+            f(state);
+        }
+    }
+}
+
+/// 收尾：keep_part=true 时保留 .part 以便下次续传
+fn dl_finish(status: &str, error: &str, keep_part: bool) {
+    if let Ok(mut guard) = DOWNLOAD.lock() {
+        if let Some(state) = guard.as_mut() {
+            state.active = false;
+            state.status = status.to_string();
+            state.error = error.to_string();
+            state.pid = 0;
+            if !keep_part {
+                let _ = fs::remove_file(&state.part_path);
+            }
+        }
+    }
+}
 
 /// 极简 percent-encoding（只用于查询串）
 fn url_encode(input: &str) -> String {
@@ -901,7 +940,7 @@ fn hub_repo_file_blocking(tmp: &Path, repo: &str, quant: &str) -> Result<HubResu
     })
 }
 
-/// 开始下载到模型目录（后台 curl，前端轮询 download_progress）
+/// 开始下载到模型目录：后台线程 + `curl -C -` 断点续传 + 断线自动重试
 #[tauri::command]
 fn download_model(
     settings: Settings,
@@ -909,10 +948,10 @@ fn download_model(
     file_name: String,
     total_bytes: u64,
 ) -> Result<ActionReport, String> {
-    if let Ok(mut guard) = DOWNLOAD.lock() {
-        if let Some(job) = guard.as_mut() {
-            if job.child.try_wait().ok().flatten().is_none() {
-                return Err(format!("已有下载任务在进行：{}", job.file_name));
+    if let Ok(guard) = DOWNLOAD.lock() {
+        if let Some(state) = guard.as_ref() {
+            if state.active {
+                return Err(format!("已有下载任务在进行：{}", state.file_name));
             }
         }
     }
@@ -923,110 +962,266 @@ fn download_model(
     let final_path = dir.join(&file_name);
     let part_path = dir.join(format!("{}.part", file_name));
 
-    let mut cmd = Command::new("curl.exe");
-    cmd.args([
-        "-L",
-        "--fail",
-        "--retry",
-        "3",
-        "--connect-timeout",
-        "20",
-        "--output",
-    ])
-    .arg(&part_path)
-    .arg(&url)
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
-    no_window(&mut cmd);
+    // 残留的 .part 若已不小于总量，多半是坏包，删掉重来
+    if total_bytes > 0 {
+        if let Ok(meta) = fs::metadata(&part_path) {
+            if meta.len() >= total_bytes {
+                let _ = fs::remove_file(&part_path);
+            }
+        }
+    }
+    if final_path.exists() {
+        if let Ok(meta) = fs::metadata(&final_path) {
+            if total_bytes == 0 || meta.len() == total_bytes {
+                return Ok(ActionReport {
+                    ok: true,
+                    message: format!("{} 已存在，无需重复下载", file_name),
+                });
+            }
+        }
+    }
 
-    let child = cmd.spawn().map_err(|e| format!("启动下载失败: {}", e))?;
+    let resume_from = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
 
-    *DOWNLOAD.lock().map_err(|e| e.to_string())? = Some(DlJob {
+    DOWNLOAD_CANCEL.store(false, Ordering::Relaxed);
+    *DOWNLOAD.lock().map_err(|e| e.to_string())? = Some(DlState {
         file_name: file_name.clone(),
-        part_path,
-        final_path,
+        part_path: part_path.clone(),
+        final_path: final_path.clone(),
         total: total_bytes,
-        child,
+        active: true,
+        attempt: 0,
+        max_attempts: DL_MAX_ATTEMPTS,
+        status: "running".into(),
         error: String::new(),
+        pid: 0,
     });
+
+    std::thread::spawn(move || download_worker(url, part_path, final_path, total_bytes));
 
     Ok(ActionReport {
         ok: true,
-        message: format!("开始下载 {}", file_name),
+        message: if resume_from > 0 {
+            format!(
+                "继续下载 {}（从 {:.1} MB 处续传）",
+                file_name,
+                resume_from as f64 / 1024.0 / 1024.0
+            )
+        } else {
+            format!("开始下载 {}", file_name)
+        },
     })
+}
+
+/// 真正的下载循环：失败就用 `-C -` 续传重试，指数退避
+fn download_worker(url: String, part: PathBuf, final_path: PathBuf, total: u64) {
+    let mut attempt = 0u32;
+
+    loop {
+        if DOWNLOAD_CANCEL.load(Ordering::Relaxed) {
+            dl_finish("cancelled", "", true);
+            return;
+        }
+
+        attempt += 1;
+        dl_update(|s| {
+            s.attempt = attempt;
+            s.status = "running".into();
+            s.error.clear();
+        });
+
+        let mut cmd = Command::new("curl.exe");
+        cmd.args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "3600",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
+            "--retry-connrefused",
+            // 关键：存在 .part 时从末尾续传
+            "-C",
+            "-",
+            "-o",
+        ])
+        .arg(&part)
+        .arg(&url)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        no_window(&mut cmd);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                dl_finish("error", &format!("启动下载失败: {}", e), true);
+                return;
+            }
+        };
+        let pid = child.id();
+        dl_update(|s| s.pid = pid);
+        let waited = child.wait();
+        dl_update(|s| s.pid = 0);
+
+        if DOWNLOAD_CANCEL.load(Ordering::Relaxed) {
+            dl_finish("cancelled", "", true);
+            return;
+        }
+
+        let (success, code) = match &waited {
+            Ok(st) => (st.success(), st.code().unwrap_or(-1)),
+            Err(_) => (false, -1),
+        };
+
+        if success {
+            let got = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            // 前端传下来的总大小是「GB 保留两位小数」换算来的，存在几 MB 误差，
+            // 所以这里用容差校验（取 16MB 与 0.5% 的较大者），不能要求精确相等。
+            if total > 0 {
+                let tolerance = std::cmp::max(16 * 1024 * 1024, total / 200);
+                if got.abs_diff(total) > tolerance {
+                    let _ = fs::remove_file(&part);
+                    if attempt >= DL_MAX_ATTEMPTS {
+                        dl_finish(
+                            "error",
+                            &format!(
+                                "文件大小与预期不符（实际 {:.1} MB / 预期 {:.1} MB）",
+                                got as f64 / 1048576.0,
+                                total as f64 / 1048576.0
+                            ),
+                            false,
+                        );
+                        return;
+                    }
+                    continue;
+                }
+            }
+            match fs::rename(&part, &final_path) {
+                Ok(_) => {
+                    dl_finish("done", "", false);
+                    return;
+                }
+                Err(e) => {
+                    dl_finish("error", &format!("下载完成但重命名失败: {}", e), true);
+                    return;
+                }
+            }
+        }
+
+        // exit code 33 = 服务器不支持断点续传，删掉残留从头下
+        if code == 33 {
+            let _ = fs::remove_file(&part);
+        }
+        if total > 0 {
+            if let Ok(meta) = fs::metadata(&part) {
+                if meta.len() > total {
+                    let _ = fs::remove_file(&part);
+                }
+            }
+        }
+
+        if attempt >= DL_MAX_ATTEMPTS {
+            dl_finish(
+                "error",
+                &format!(
+                    "网络中断，已重试 {} 次仍失败（已下载部分已保留，再次点击「下载」可续传）",
+                    attempt
+                ),
+                true,
+            );
+            return;
+        }
+
+        // 退避：2s → 4s → 8s → 16s → 30s
+        let backoff = std::cmp::min(30u64, 1u64 << attempt.min(4));
+        dl_update(|s| {
+            s.status = "retrying".into();
+            s.error = format!(
+                "连接中断，{}s 后自动重试（第 {}/{} 次）",
+                backoff,
+                attempt + 1,
+                DL_MAX_ATTEMPTS
+            );
+        });
+
+        let mut waited_ms = 0u64;
+        while waited_ms < backoff * 1000 {
+            if DOWNLOAD_CANCEL.load(Ordering::Relaxed) {
+                dl_finish("cancelled", "", true);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            waited_ms += 200;
+        }
+    }
 }
 
 #[tauri::command]
 fn download_progress() -> DownloadProgress {
-    let Ok(mut guard) = DOWNLOAD.lock() else {
-        return DownloadProgress {
-            active: false,
-            file_name: String::new(),
-            received_bytes: 0,
-            total_bytes: 0,
-            error: "下载状态不可用".into(),
-        };
-    };
-    let Some(job) = guard.as_mut() else {
-        return DownloadProgress {
-            active: false,
-            file_name: String::new(),
-            received_bytes: 0,
-            total_bytes: 0,
-            error: String::new(),
-        };
+    let empty = DownloadProgress {
+        active: false,
+        file_name: String::new(),
+        received_bytes: 0,
+        total_bytes: 0,
+        error: String::new(),
+        attempt: 0,
+        max_attempts: 0,
+        status: "idle".into(),
     };
 
-    let received = fs::metadata(&job.part_path).map(|m| m.len()).unwrap_or(0);
-    let exited = job.child.try_wait().ok().flatten();
+    let Ok(guard) = DOWNLOAD.lock() else {
+        return empty;
+    };
+    let Some(state) = guard.as_ref() else {
+        return empty;
+    };
 
-    if let Some(status) = exited {
-        if status.success() {
-            // 下载完成：.part 改名成正式文件
-            if fs::rename(&job.part_path, &job.final_path).is_err() {
-                job.error = "下载完成但重命名失败".into();
-            }
-        } else if job.error.is_empty() {
-            job.error = "下载失败（网络中断或文件不可用）".into();
-        }
-        let job = guard.take().unwrap();
-        return DownloadProgress {
-            active: false,
-            file_name: job.file_name,
-            received_bytes: if job.error.is_empty() {
-                fs::metadata(&job.final_path).map(|m| m.len()).unwrap_or(job.total)
-            } else {
-                received
-            },
-            total_bytes: job.total,
-            error: job.error,
-        };
-    }
+    let done = state.status == "done";
+    let received = if done {
+        fs::metadata(&state.final_path)
+            .map(|m| m.len())
+            .unwrap_or(state.total)
+    } else {
+        fs::metadata(&state.part_path).map(|m| m.len()).unwrap_or(0)
+    };
 
     DownloadProgress {
-        active: true,
-        file_name: job.file_name.clone(),
+        active: state.active,
+        file_name: state.file_name.clone(),
         received_bytes: received,
-        total_bytes: job.total,
-        error: String::new(),
+        total_bytes: state.total,
+        error: state.error.clone(),
+        attempt: state.attempt,
+        max_attempts: state.max_attempts,
+        status: state.status.clone(),
     }
 }
 
 #[tauri::command]
 fn cancel_download() -> Result<ActionReport, String> {
-    let mut guard = DOWNLOAD.lock().map_err(|e| e.to_string())?;
-    let Some(mut job) = guard.take() else {
-        return Ok(ActionReport {
-            ok: true,
-            message: "没有进行中的下载".into(),
-        });
-    };
-    let _ = job.child.kill();
-    let _ = job.child.wait();
-    let _ = fs::remove_file(&job.part_path);
+    DOWNLOAD_CANCEL.store(true, Ordering::Relaxed);
+
+    let pid = DOWNLOAD
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| s.pid))
+        .unwrap_or(0);
+
+    if pid > 0 {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        no_window(&mut cmd);
+        let _ = cmd.output();
+    }
+
     Ok(ActionReport {
         ok: true,
-        message: format!("已取消下载 {}", job.file_name),
+        message: "已取消下载，已下载部分已保留，可再次点击「下载」继续".into(),
     })
 }
 
@@ -1664,9 +1859,18 @@ mod tests {
         assert!(!info.notes.is_empty(), "应带回更新内容");
     }
 
+    /// 下载任务用了全局状态，测试里串行执行
+    static DL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 上一条测试 panic 会毒化锁，测试里忽略毒化继续
+    fn dl_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        DL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 走真实网络验证下载管线：启动 curl → 轮询进度 → .part 改名为正式文件
     #[test]
     fn download_pipeline_writes_file() {
+        let _guard = dl_test_guard();
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("dl-test");
@@ -1676,9 +1880,13 @@ mod tests {
         let mut settings = Settings::default();
         settings.models_dir = dir.to_string_lossy().to_string();
 
-        // 一个很小的公开文件，够验证管线
+        // 一个很小的公开文件，够验证管线；先取真实大小作为 total
         let url = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/.gitattributes".to_string();
-        download_model(settings, url, "test-download.txt".to_string(), 5000)
+        let probe = dir.join("probe.bin");
+        curl_download(&url, &probe).expect("探测下载失败");
+        let real_total = fs::metadata(&probe).expect("探测文件缺失").len();
+        let _ = fs::remove_file(&probe);
+        download_model(settings, url, "test-download.txt".to_string(), real_total)
             .expect("启动下载失败");
 
         let mut finished = false;
@@ -1701,6 +1909,66 @@ mod tests {
             !dir.join("test-download.txt.part").exists(),
             ".part 应该已被改名"
         );
+    }
+
+    /// 断点续传：先造一个只下了一部分的 .part，再走 download_model 续传，最终大小必须与远端一致
+    #[test]
+    fn download_resumes_from_partial_part() {
+        let _guard = dl_test_guard();
+
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("resume-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("创建测试目录失败");
+
+        let url = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/main/.gitattributes".to_string();
+
+        // 1) 先完整下一次拿到权威大小
+        let ref_path = dir.join("ref.bin");
+        curl_download(&url, &ref_path).expect("参考下载失败");
+        let total = fs::metadata(&ref_path).expect("参考文件缺失").len();
+        let _ = fs::remove_file(&ref_path);
+        assert!(total > 800, "文件太小，测试无意义: {}", total);
+
+        // 2) 只下前 500 字节，模拟断线留下的 .part
+        let part = dir.join("resume-test.bin.part");
+        let mut cmd = Command::new("curl.exe");
+        cmd.args(["-L", "--fail", "--silent", "-r", "0-499", "-o"])
+            .arg(&part)
+            .arg(&url)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        no_window(&mut cmd);
+        assert!(cmd.status().expect("curl 执行失败").success(), "取前 500 字节失败");
+        assert_eq!(fs::metadata(&part).unwrap().len(), 500);
+
+        // 3) 走正式下载流程，应从这里续传
+        let mut settings = Settings::default();
+        settings.models_dir = dir.to_string_lossy().to_string();
+        download_model(
+            settings,
+            url,
+            "resume-test.bin".to_string(),
+            total,
+        )
+        .expect("启动续传失败");
+
+        let mut finished = false;
+        for _ in 0..120 {
+            let p = download_progress();
+            if !p.active {
+                assert_eq!(p.status, "done", "续传失败: {}", p.error);
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(finished, "续传超时");
+
+        let final_size = fs::metadata(dir.join("resume-test.bin")).expect("成品不存在").len();
+        assert_eq!(final_size, total, "续传后大小应与远端一致");
+        assert!(!part.exists(), ".part 应该已被改名");
     }
 }
 

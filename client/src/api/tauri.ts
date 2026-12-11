@@ -53,6 +53,11 @@ export interface DownloadProgress {
   receivedBytes: number;
   totalBytes: number;
   error: string;
+  /** 当前第几次尝试（从 1 开始） */
+  attempt: number;
+  maxAttempts: number;
+  /** running | retrying | done | error | cancelled | idle */
+  status: string;
 }
 
 /** GitHub Releases 的更新信息 */
