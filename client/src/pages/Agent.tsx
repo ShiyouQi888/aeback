@@ -67,12 +67,13 @@ const TOOLS: ToolDefinition[] = [
     function: {
       name: 'write_file',
       description:
-        '写入（覆盖）项目内的一个文件，会自动创建父目录。修改前应先用 read_file 看过原内容；需要精确改动时优先用 edit_file 而不是整体覆盖',
+        '写入（覆盖）项目内的一个文件，会自动创建父目录。修改前应先用 read_file 看过原内容；需要精确改动时优先用 edit_file 而不是整体覆盖。' +
+        '注意：单次 content 不要超过约 200 行（否则参数 JSON 可能被输出长度截断）——大文件请先写入开头骨架，再用 edit_file 分几次追加。',
       parameters: {
         type: 'object',
         properties: {
           path: { type: 'string', description: '相对项目根的文件路径' },
-          content: { type: 'string', description: '完整的新文件内容' },
+          content: { type: 'string', description: '完整的新文件内容（建议 ≤200 行）' },
         },
         required: ['path', 'content'],
       },
@@ -494,7 +495,17 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
   ): Promise<string> => {
     let args: Record<string, unknown> = {};
     if (call.args.trim()) {
-      args = JSON.parse(call.args) as Record<string, unknown>;
+      try {
+        args = JSON.parse(call.args) as Record<string, unknown>;
+      } catch {
+        // 常见原因：模型输出被 max_tokens 截断，JSON 停在字符串中间（"Unterminated string"）。
+        // 这里必须把错误当作工具结果回填，让模型自己换个方式重试，而不是让整个循环崩掉。
+        return JSON.stringify({
+          error: '工具参数不是合法 JSON，通常是因为一次生成的内容太长被截断了。',
+          hint: '请把内容拆小：大文件先 write_file 写骨架，再用 edit_file 分几次补全；或减少单次写入的行数。',
+          receivedChars: call.args.length,
+        });
+      }
     }
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
     const str = (v: unknown) => (typeof v === 'string' ? v : '');
@@ -688,7 +699,8 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
             tools: TOOLS,
             tool_choice: 'auto',
             temperature: 0.3,
-            max_tokens: 2048,
+            // 写文件时参数 JSON 可能很长；2048 容易把参数截断
+            max_tokens: 4096,
           },
           controller.signal,
         )) {
