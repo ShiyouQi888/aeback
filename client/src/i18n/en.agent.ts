@@ -1,4 +1,4 @@
-/** Agent workbench (M1) strings */
+﻿/** Agent workbench (M1) strings */
 export const en: Record<string, string> = {
   'nav.agent': 'Agent',
   'agent.title': 'Agent',
@@ -41,6 +41,23 @@ export const en: Record<string, string> = {
   'agent.toolFailed': 'Failed',
   'agent.toolRunning': 'Running',
   'agent.toolNoOutput': '(no output)',
+
+  /* M2 */
+  'agent.policy': 'Approval policy',
+  'agent.policyHint': 'Which actions need your confirmation',
+  'agent.policyConfirmAll': 'Confirm everything',
+  'agent.policyReadAuto': 'Read-only auto (recommended)',
+  'agent.policyAuto': 'Fully auto (risky)',
+  'agent.approvalWrite': 'Confirm: file change',
+  'agent.approvalCommand': 'Confirm: run command',
+  'agent.deny': 'Deny',
+  'agent.allowOnce': 'Allow once',
+  'agent.allowSession': 'Allow this kind for session',
+  'agent.dangerWarning': 'This command is risky',
+  'agent.diffEmpty': '(no content change)',
+  'agent.rollback': 'Roll back',
+  'agent.exitCode': 'exit {code}',
+  'agent.cmdTimeout': 'killed (timeout)',
 
   /* Right panel */
   'agent.browser': 'Browser',

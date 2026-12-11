@@ -60,4 +60,21 @@ export const zh: Record<string, string> = {
   'agent.errSend': '请求失败：{detail}',
   'agent.errBrowserMode': '浏览器预览模式无法使用本地智能体',
   'agent.openFolder': '打开项目目录',
+
+  /* M2：审批 / diff / 命令 / 回滚 */
+  'agent.policy': '审批策略',
+  'agent.policyHint': '决定哪些操作需要你确认',
+  'agent.policyConfirmAll': '全部需确认',
+  'agent.policyReadAuto': '只读自动（推荐）',
+  'agent.policyAuto': '全自动（危险）',
+  'agent.approvalWrite': '待确认：修改文件',
+  'agent.approvalCommand': '待确认：执行命令',
+  'agent.deny': '拒绝',
+  'agent.allowOnce': '允许一次',
+  'agent.allowSession': '本会话内允许同类',
+  'agent.dangerWarning': '该命令有风险',
+  'agent.diffEmpty': '（无内容变化）',
+  'agent.rollback': '回滚',
+  'agent.exitCode': '退出码 {code}',
+  'agent.cmdTimeout': '已超时终止',
 };

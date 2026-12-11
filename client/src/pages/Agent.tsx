@@ -2,8 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { open } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../store/app';
 import { inTauri, native } from '../api/tauri';
-import { agentNative, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';
-import { MarkdownView } from '../components/Markdown';
+import { agentNative, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';import { MarkdownView } from '../components/Markdown';
 import { ReasoningBlock } from '../components/ReasoningBlock';
 import { openExternal } from '../lib/openExternal';
 import { useT } from '../i18n';
@@ -58,6 +57,62 @@ const TOOLS: ToolDefinition[] = [
           maxResults: { type: 'integer', description: '最多返回多少条，默认 80' },
         },
         required: ['pattern'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'write_file',
+      description:
+        '写入（覆盖）项目内的一个文件，会自动创建父目录。修改前应先用 read_file 看过原内容；需要精确改动时优先用 edit_file 而不是整体覆盖',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对项目根的文件路径' },
+          content: { type: 'string', description: '完整的新文件内容' },
+        },
+        required: ['path', 'content'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'edit_file',
+      description:
+        '把文件中的 old_string 替换成 new_string。old_string 必须在文件中唯一（否则需要更多上下文或设置 replace_all）',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '相对项目根的文件路径' },
+          old_string: { type: 'string', description: '要替换的原文本（需精确匹配，含缩进）' },
+          new_string: { type: 'string', description: '替换后的新文本' },
+          replace_all: { type: 'boolean', description: '是否替换所有匹配，默认 false' },
+        },
+        required: ['path', 'old_string', 'new_string'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_command',
+      description:
+        '在项目目录内执行一个程序（如 git、npm、node、tsc）。一次只运行一个程序：不要使用管道、重定向、&&、通配符或 shell 语法，需要多步时多次调用',
+      parameters: {
+        type: 'object',
+        properties: {
+          program: { type: 'string', description: '程序名，如 git、npm、node' },
+          args: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '参数数组，例如 ["status", "--short"]',
+          },
+          cwd: { type: 'string', description: '相对项目根的工作目录，默认项目根' },
+          timeout_ms: { type: 'integer', description: '超时毫秒，默认 120000，上限 600000' },
+        },
+        required: ['program'],
       },
     },
   },
@@ -157,15 +212,21 @@ function toApiHistory(messages: UiMessage[]): ChatMessage[] {
 
 function systemPrompt(project: AgentProject): string {
   return [
-    '你是一个本地代码智能体，在用户选定的项目里阅读和理解代码，帮助用户完成任务。',
+    '你是一个本地代码智能体，在用户选定的项目里阅读、修改代码并执行命令，帮助用户完成任务。',
     `项目根目录：${project.rootPath}`,
-    '可用工具（只读）：list_dir（列目录）、read_file（按行读文件，输出带行号）、search（关键词搜索）。',
+    '可用工具：',
+    '- list_dir：列目录；read_file：按行读文件（带行号）；search：关键词搜索；',
+    '- write_file：覆盖写入整个文件；edit_file：把 old_string 替换成 new_string（推荐，改动小、可审查）；',
+    '- run_command：执行一个程序（git / npm / node / tsc 等）。',
     '规则：',
     '1. 需要看代码时先调用工具，不要凭空猜测文件内容或路径；',
-    '2. 所有路径都使用相对项目根的路径，不要使用绝对路径，不要访问项目之外；',
-    '3. 不要一次读大文件，先用 search 定位再用 read_file 看具体行；',
-    '4. 本版本工具只读：不能修改文件。若需要修改，请给出文件名 + 具体改动位置与内容。',
-    '5. 回答用中文，简洁、可执行，避免复述整段文件内容。',
+    '2. 所有路径都用相对项目根的路径，不要使用绝对路径，不要访问项目之外；',
+    '3. 不要一次读大文件，先用 search 定位，再用 read_file 看具体行；',
+    '4. 修改文件前必须先 read_file 看清原内容；小改动优先用 edit_file，不要动辄整体覆盖；',
+    '5. old_string 要带足够上下文保证唯一，避免替换错位置；',
+    '6. run_command 一次只运行一个程序，不要使用管道、重定向、&&、通配符等 shell 语法；需要多步时多次调用；',
+    '7. 用户会审批你的写文件与执行命令操作；被拒绝时不要反复重试同一操作，应询问用户或换一种做法；',
+    '8. 回答用中文，先说要做什么、做完说清改了什么，简洁可执行，不要复述整段文件内容。',
   ].join('\n');
 }
 
@@ -173,7 +234,38 @@ const TOOL_NAME: Record<string, string> = {
   list_dir: 'list_dir',
   read_file: 'read_file',
   search: 'search',
+  write_file: 'write_file',
+  edit_file: 'edit_file',
+  run_command: 'run_command',
 };
+
+/* ---------------- 审批策略 ---------------- */
+
+type Policy = 'confirm-all' | 'read-auto' | 'auto';
+/** 需要审批的类别：写入 / 编辑 / 命令 */
+type ApprovalKind = 'write' | 'edit' | 'command';
+type ApprovalDecision = 'deny' | 'once' | 'session';
+
+const POLICY_STORAGE_KEY = 'aeback.agent.policy';
+
+function loadPolicy(): Policy {
+  try {
+    const raw = localStorage.getItem(POLICY_STORAGE_KEY);
+    if (raw === 'confirm-all' || raw === 'read-auto' || raw === 'auto') return raw;
+  } catch {
+    /* 忽略 */
+  }
+  return 'read-auto';
+}
+
+interface ApprovalRequest {
+  kind: ApprovalKind;
+  tool: string;
+  /** 展示用摘要：文件相对路径或命令串 */
+  summary: string;
+  preview?: { relPath: string; added: number; removed: number; diff: string[]; truncated: boolean; exists: boolean };
+  command?: { program: string; args: string[]; cwd?: string; dangerous: boolean; reason: string };
+}
 
 export function AgentPage({ models }: { models: ModelItem[] }) {
   const { config, client } = useAppStore();
@@ -195,6 +287,12 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  /* M2：审批策略与待审批请求 */
+  const [policy, setPolicy] = useState<Policy>(loadPolicy);
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null);
+  const [notice, setNotice] = useState('');
+  const approvalResolve = useRef<((d: ApprovalDecision) => void) | null>(null);
+  const sessionAllowed = useRef<Set<ApprovalKind>>(new Set());
 
   const abortRef = useRef<AbortController | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -328,26 +426,171 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
     }
   };
 
+  /* ---------------- 审批 ---------------- */
+
+  const changePolicy = (next: Policy) => {
+    setPolicy(next);
+    try {
+      localStorage.setItem(POLICY_STORAGE_KEY, next);
+    } catch {
+      /* 忽略存储失败 */
+    }
+  };
+
+  const needApproval = (kind: ApprovalKind, dangerous = false): boolean => {
+    if (dangerous) return true; // 危险命令不论策略都要确认
+    if (policy === 'auto') return false;
+    if (policy === 'confirm-all') return true;
+    return !sessionAllowed.current.has(kind);
+  };
+
+  const askApproval = (req: ApprovalRequest): Promise<ApprovalDecision> =>
+    new Promise((resolve) => {
+      approvalResolve.current = resolve;
+      setApproval(req);
+    });
+
+  const decide = (d: ApprovalDecision) => {
+    const resolve = approvalResolve.current;
+    const req = approval;
+    approvalResolve.current = null;
+    setApproval(null);
+    if (d === 'session' && req) sessionAllowed.current.add(req.kind);
+    resolve?.(d);
+  };
+
   /* ---------------- 工具执行 ---------------- */
 
-  const runTool = async (call: UiToolCall, root: string): Promise<string> => {
+  const runTool = async (
+    call: UiToolCall,
+    root: string,
+    conversation: string,
+  ): Promise<string> => {
     let args: Record<string, unknown> = {};
     if (call.args.trim()) {
       args = JSON.parse(call.args) as Record<string, unknown>;
     }
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+    const str = (v: unknown) => (typeof v === 'string' ? v : '');
+
     switch (call.name) {
       case 'list_dir':
-        return agentNative.listDir(root, String(args.path ?? ''), num(args.depth));
+        return agentNative.listDir(root, str(args.path), num(args.depth));
       case 'read_file':
-        return agentNative.readFile(
-          root,
-          String(args.path ?? ''),
-          num(args.offset),
-          num(args.limit),
-        );
+        return agentNative.readFile(root, str(args.path), num(args.offset), num(args.limit));
       case 'search':
-        return agentNative.search(root, String(args.pattern ?? ''), num(args.maxResults));
+        return agentNative.search(root, str(args.pattern), num(args.maxResults));
+
+      case 'write_file': {
+        const path = str(args.path);
+        const content = str(args.content);
+        // 先预览拿 diff，审批卡片要展示改动
+        const preview = await agentNative.previewWrite(root, path, content);
+        if (needApproval('write')) {
+          const decision = await askApproval({
+            kind: 'write',
+            tool: 'write_file',
+            summary: preview.relPath,
+            preview: {
+              relPath: preview.relPath,
+              exists: preview.exists,
+              added: preview.added,
+              removed: preview.removed,
+              diff: preview.diff,
+              truncated: preview.truncated,
+            },
+          });
+          if (decision === 'deny') return JSON.stringify({ error: '用户拒绝了该操作' });
+        }
+        const applied = await agentNative.applyWrite(conversation, root, path, content);
+        return JSON.stringify({
+          ok: true,
+          tool: 'write_file',
+          path: applied.relPath,
+          added: preview.added,
+          removed: preview.removed,
+          bytes: applied.bytes,
+          snapshotId: applied.snapshotId,
+        });
+      }
+
+      case 'edit_file': {
+        const path = str(args.path);
+        const oldString = str(args.old_string);
+        const newString = str(args.new_string);
+        const replaceAll = args.replace_all === true;
+        const preview = await agentNative.previewEdit(root, path, oldString, newString, replaceAll);
+        if (needApproval('edit')) {
+          const decision = await askApproval({
+            kind: 'edit',
+            tool: 'edit_file',
+            summary: preview.relPath,
+            preview: {
+              relPath: preview.relPath,
+              exists: preview.exists,
+              added: preview.added,
+              removed: preview.removed,
+              diff: preview.diff,
+              truncated: preview.truncated,
+            },
+          });
+          if (decision === 'deny') return JSON.stringify({ error: '用户拒绝了该操作' });
+        }
+        const applied = await agentNative.applyEdit(
+          conversation,
+          root,
+          path,
+          oldString,
+          newString,
+          replaceAll,
+        );
+        return JSON.stringify({
+          ok: true,
+          tool: 'edit_file',
+          path: applied.relPath,
+          added: preview.added,
+          removed: preview.removed,
+          bytes: applied.bytes,
+          snapshotId: applied.snapshotId,
+        });
+      }
+
+      case 'run_command': {
+        const program = str(args.program).trim();
+        const list = Array.isArray(args.args) ? (args.args as unknown[]).map((a) => String(a)) : [];
+        const cwd = str(args.cwd) || undefined;
+        const timeoutMs = num(args.timeout_ms);
+        const check = await agentNative.checkCommand(program, list);
+        if (needApproval('command', check.dangerous)) {
+          const decision = await askApproval({
+            kind: 'command',
+            tool: 'run_command',
+            summary: [program, ...list].join(' '),
+            command: {
+              program,
+              args: list,
+              cwd,
+              dangerous: check.dangerous,
+              reason: check.reason,
+            },
+          });
+          if (decision === 'deny') return JSON.stringify({ error: '用户拒绝了该操作' });
+        }
+        const res = await agentNative.runCommand(root, program, list, cwd, timeoutMs);
+        return JSON.stringify({
+          ok: res.exitCode === 0,
+          tool: 'run_command',
+          program,
+          args: list,
+          exitCode: res.exitCode,
+          stdout: res.stdout,
+          stderr: res.stderr,
+          timedOut: res.timedOut,
+          durationMs: res.durationMs,
+          truncated: res.truncated,
+        });
+      }
+
       default:
         return `未知工具：${call.name}`;
     }
@@ -492,7 +735,7 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
           if (controller.signal.aborted) break;
           let output: string;
           try {
-            output = await runTool(call, project.rootPath);
+            output = await runTool(call, project.rootPath, convId);
           } catch (e) {
             output = `工具执行失败：${e instanceof Error ? e.message : String(e)}`;
           }
@@ -536,7 +779,27 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
     }
   };
 
-  const stop = () => abortRef.current?.abort();
+  const stop = () => {
+    // 若正卡在审批上，先按「拒绝」放行，否则循环会永远等下去
+    const pending = approvalResolve.current;
+    if (pending) {
+      approvalResolve.current = null;
+      setApproval(null);
+      pending('deny');
+    }
+    abortRef.current?.abort();
+  };
+
+  /** 回滚某次写入到执行前 */
+  const rollback = async (snapshotId: string) => {
+    try {
+      const msg = await agentNative.rollback(snapshotId);
+      setNotice(msg);
+      setError('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -687,6 +950,11 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
           </button>
           <div className="agent-chat-title">
             <strong>{conv?.title ?? t('agent.title')}</strong>
+            {project && (
+              <span className="agent-head-path muted mono" title={project.rootPath}>
+                {project.rootPath}
+              </span>
+            )}
             {busy && (
               <span className="pill on">
                 {t('agent.step', { step, max: MAX_STEPS })}
@@ -694,6 +962,16 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
             )}
           </div>
           <div className="agent-chat-tools">
+            <select
+              className="agent-policy"
+              value={policy}
+              onChange={(e) => changePolicy(e.target.value as Policy)}
+              title={t('agent.policyHint')}
+            >
+              <option value="confirm-all">{t('agent.policyConfirmAll')}</option>
+              <option value="read-auto">{t('agent.policyReadAuto')}</option>
+              <option value="auto">{t('agent.policyAuto')}</option>
+            </select>
             <select value={model} onChange={(e) => setModel(e.target.value)}>
               {models.length === 0 && <option value="">{t('agent.errNoModel')}</option>}
               {models.map((m) => (
@@ -713,6 +991,7 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
         </div>
 
         {error && <div className="error agent-error">{error}</div>}
+        {notice && <div className="notice ok agent-notice">{notice}</div>}
 
         <div className="agent-messages">
           {messages.length === 0 ? (
@@ -734,7 +1013,11 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
                     <ReasoningBlock reasoning={m.reasoning} isStreaming={Boolean(m.streaming)} />
                   )}
                   {m.role === 'tool' ? (
-                    <ToolOutput name={m.toolName ?? 'tool'} output={m.content} />
+                    <ToolOutput
+                      name={m.toolName ?? 'tool'}
+                      output={m.content}
+                      onRollback={(id) => void rollback(id)}
+                    />
                   ) : m.content ? (
                     <div className="msg-md">
                       <MarkdownView source={m.content} />
@@ -760,6 +1043,8 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
           )}
           <div ref={endRef} />
         </div>
+
+        {approval && <ApprovalCard req={approval} onDecide={decide} />}
 
         <div className="composer-wrap">
           <div className="composer">
@@ -826,15 +1111,165 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
   );
 }
 
-/** 工具结果卡片：名称 + 可折叠输出 */
-function ToolOutput({ name, output }: { name: string; output: string }) {
+/** 审批卡片：写入/编辑显示 diff，命令显示程序与危险提示 */
+function ApprovalCard({
+  req,
+  onDecide,
+}: {
+  req: ApprovalRequest;
+  onDecide: (d: ApprovalDecision) => void;
+}) {
   const t = useT();
+  const dangerous = req.command?.dangerous === true;
   return (
-    <details className="agent-tool-output">
+    <div className={`agent-approval ${dangerous ? 'danger' : ''}`}>
+      <div className="agent-approval-head">
+        <span className="agent-approval-badge">
+          {req.kind === 'command' ? t('agent.approvalCommand') : t('agent.approvalWrite')}
+        </span>
+        <span className="agent-approval-summary mono" title={req.summary}>
+          {req.summary}
+        </span>
+        {req.preview && (
+          <span className="agent-approval-meta">
+            <span className="agent-add">+{req.preview.added}</span>
+            <span className="agent-del">-{req.preview.removed}</span>
+          </span>
+        )}
+      </div>
+
+      {req.preview && (
+        <div className="agent-diff">
+          {req.preview.diff.length === 0 ? (
+            <div className="agent-diff-line muted">{t('agent.diffEmpty')}</div>
+          ) : (
+            req.preview.diff.map((line, i) => (
+              <div
+                key={i}
+                className={`agent-diff-line ${
+                  line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : ''
+                }`}
+              >
+                {line}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {req.command && (
+        <div className="agent-approval-cmd">
+          <pre className="agent-tool-pre">
+            {req.command.program} {req.command.args.join(' ')}
+          </pre>
+          {req.command.cwd && (
+            <div className="muted">
+              cwd: <span className="mono">{req.command.cwd}</span>
+            </div>
+          )}
+          {dangerous && (
+            <div className="agent-danger">
+              ⚠ {t('agent.dangerWarning')}
+              {req.command.reason ? `：${req.command.reason}` : ''}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="agent-approval-actions">
+        <button className="btn btn-ghost btn-sm" onClick={() => onDecide('deny')}>
+          {t('agent.deny')}
+        </button>
+        <button className="btn btn-ghost btn-sm" onClick={() => onDecide('session')}>
+          {t('agent.allowSession')}
+        </button>
+        <button className="btn btn-primary btn-sm" onClick={() => onDecide('once')}>
+          {t('agent.allowOnce')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** 工具结果卡片：按结构化输出分流成 写入 / 命令 / 纯文本 三种 */
+function ToolOutput({
+  name,
+  output,
+  onRollback,
+}: {
+  name: string;
+  output: string;
+  onRollback?: (snapshotId: string) => void;
+}) {
+  const t = useT();
+  const payload = useMemo<Record<string, unknown> | null>(() => {
+    if (!output.startsWith('{')) return null;
+    try {
+      const value = JSON.parse(output) as unknown;
+      return typeof value === 'object' && value !== null
+        ? (value as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }, [output]);
+
+  // 写入 / 编辑成功：文件 + 增删行 + 回滚
+  if (payload && typeof payload.snapshotId === 'string') {
+    return (
+      <div className="agent-write-card">
+        <div className="agent-write-head">
+          <span className="agent-tool-call-name mono">{String(payload.path ?? name)}</span>
+          <span className="agent-add">+{Number(payload.added ?? 0)}</span>
+          <span className="agent-del">-{Number(payload.removed ?? 0)}</span>
+          {onRollback && (
+            <button
+              className="btn btn-ghost btn-sm"
+              onClick={() => onRollback(String(payload.snapshotId))}
+            >
+              {t('agent.rollback')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 命令结果：退出码 + 耗时 + stdout/stderr
+  if (payload && 'exitCode' in payload) {
+    const code = payload.exitCode as number | null;
+    const stdout = String(payload.stdout ?? '');
+    const stderr = String(payload.stderr ?? '');
+    const duration = Number(payload.durationMs ?? 0);
+    const timedOut = payload.timedOut === true;
+    const program = String(payload.program ?? name);
+    return (
+      <details className="agent-tool-output" open={code !== 0 || timedOut}>
+        <summary>
+          <span className="agent-tool-call-name mono">{program}</span>
+          <span className={code === 0 ? 'pill on' : 'pill neutral'}>
+            {t('agent.exitCode', { code: code === null ? '—' : code })}
+          </span>
+          <span className="muted">{(duration / 1000).toFixed(1)}s</span>
+          {timedOut && <span className="agent-danger">{t('agent.cmdTimeout')}</span>}
+        </summary>
+        {stdout && <pre className="agent-tool-pre">{stdout}</pre>}
+        {stderr && <pre className="agent-tool-pre agent-stderr">{stderr}</pre>}
+        {!stdout && !stderr && <div className="muted agent-tool-blank">{t('agent.toolNoOutput')}</div>}
+      </details>
+    );
+  }
+
+  // 纯文本（只读工具、错误信息等）
+  const isError = payload && typeof payload.error === 'string';
+  return (
+    <details className="agent-tool-output" open={Boolean(isError)}>
       <summary>
         <span className="agent-tool-call-name mono">{name}</span>
         <span className="muted">
-          {output.length > 0 ? `${t('agent.toolOutput')} · ${output.split('\n').length} 行` : t('agent.toolNoOutput')}
+          {output.length > 0
+            ? `${t('agent.toolOutput')} · ${output.split('\n').length} 行`
+            : t('agent.toolNoOutput')}
         </span>
       </summary>
       <pre className="agent-tool-pre">{output || t('agent.toolNoOutput')}</pre>

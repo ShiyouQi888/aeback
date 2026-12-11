@@ -2374,6 +2374,14 @@ pub fn run() {
             agent::tool_list_dir,
             agent::tool_read_file,
             agent::tool_search,
+            agent::agent_preview_write,
+            agent::agent_apply_write,
+            agent::agent_preview_edit,
+            agent::agent_apply_edit,
+            agent::agent_check_command,
+            agent::agent_run_command,
+            agent::agent_rollback,
+            agent::agent_snapshots_list,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 应用启动失败")
