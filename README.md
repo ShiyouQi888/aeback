@@ -152,6 +152,22 @@ claude
 应用启动时自动检查 GitHub Releases；侧边栏出现「vX.Y.Z 可用」时点进**设置 → 关于**，
 可以看到该版本的更新内容（直接渲染 Release Notes）并下载安装包。
 
+## 并发
+
+内置引擎按 **slot** 处理并发请求，默认 4 个 slot，可在「推理引擎 → 并发数」调整（1 / 2 / 4 / 8）。
+
+- 上下文总数（`-c`）会被**平均分给每个 slot**：例如 `-c 32768` + 4 slot → 每请求 8192 token
+- slot 数不影响 KV 显存总量（同样的总上下文），所以提高并发基本不额外吃显存
+- 网关在上游迟迟不响应时（后端加载中 / slot 占满）会返回 **503 `backend_busy`**，不会长时间挂住；
+  超时上限可用环境变量 `UPSTREAM_HEADERS_TIMEOUT_MS` 调整
+
+压测自检：
+
+```bash
+cd client
+node scripts/concurrency-test.mjs 4     # 输出加速比，>1.5x 说明是真并行
+```
+
 ## 版本与发版
 
 版本号以 `client/package.json` 为源，一条命令同步五处并打包：
@@ -197,7 +213,13 @@ node scripts/smoke.mjs
 # Markdown 解析（25 项）
 node scripts/markdown-test.mjs
 
-# Rust 单元测试（7 项，含真实访问 Hugging Face 与 GitHub）
+# 并发压测（4 并发，输出加速比）
+node scripts/concurrency-test.mjs 4
+
+# 网关超时/快速失败（不起真实后端，用假上游）
+node scripts/gateway-timeout-test.mjs
+
+# Rust 单元测试（9 项，含真实访问 Hugging Face 与 GitHub）
 cd client/src-tauri && cargo test --lib
 ```
 

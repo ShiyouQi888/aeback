@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { config } from './config.js';
 import { addUsage, getDailyUsage, logRequest } from './db.js';
 import { checkRpm, modelAllowed, parseAllowedModels } from './auth.js';
+import { UpstreamTimeoutError, upstreamFetch } from './upstream.js';
 
 /**
  * Anthropic Messages API 兼容层。
@@ -523,7 +524,7 @@ export async function anthropicMessages(req: Request, res: Response): Promise<vo
 
   let upstream: globalThis.Response;
   try {
-    upstream = await fetch(`${UPSTREAM_BASE}/v1/chat/completions`, {
+    upstream = await upstreamFetch(`${UPSTREAM_BASE}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -532,6 +533,11 @@ export async function anthropicMessages(req: Request, res: Response): Promise<vo
       body: JSON.stringify(openaiBody),
     });
   } catch (err) {
+    if (err instanceof UpstreamTimeoutError) {
+      logRequest(key.id, model, 0, 0, 503, Date.now() - startedAt);
+      sendAnthropicError(res, 503, 'api_error', err.message);
+      return;
+    }
     logRequest(key.id, model, 0, 0, 502, Date.now() - startedAt);
     sendAnthropicError(
       res,
@@ -854,15 +860,19 @@ export async function anthropicCountTokens(req: Request, res: Response): Promise
 
   if (text.length > 0) {
     try {
-      const upstream = await fetch(`${UPSTREAM_BASE}/tokenize`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${config.upstreamKey}`,
+      const upstream = await upstreamFetch(
+        `${UPSTREAM_BASE}/tokenize`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${config.upstreamKey}`,
+          },
+          body: JSON.stringify({ content: text }),
+          signal: AbortSignal.timeout(3000),
         },
-        body: JSON.stringify({ content: text }),
-        signal: AbortSignal.timeout(3000),
-      });
+        { retries: 0 },
+      );
       if (upstream.ok) {
         const payload: unknown = await upstream.json();
         if (isObject(payload) && Array.isArray(payload.tokens) && payload.tokens.length > 0) {

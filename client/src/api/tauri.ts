@@ -17,6 +17,8 @@ export interface Settings {
   modelFile: string;
   modelAlias: string;
   ctxSize: number;
+  /** 并发数（llama-server slot 数），上下文会平均分给每个 slot */
+  parallel: number;
   gpuLayers: number;
 }
 

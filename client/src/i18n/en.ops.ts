@@ -1,4 +1,4 @@
-﻿import type { Dict } from './index';
+import type { Dict } from './index';
 
 /** Overview / Models / Engine pages */
 export const en: Dict = {
@@ -159,6 +159,9 @@ export const en: Dict = {
   'engine.noneSelected': 'Nothing selected',
   'engine.aliasLabel': 'Public model ID (--alias, set this in third-party clients)',
   'engine.ctxLabel': 'Context length',
+  'engine.parallelLabel': 'Concurrency (slots)',
+  'engine.parallelHint':
+    'Each request gets about {ctx} tokens of context; higher concurrency means shorter per-request context',
   'engine.gpuLayersLabel': 'GPU layers (-ngl, 999 = all)',
   'engine.saveParams': 'Save parameters',
   'engine.currentLoaded': 'Currently loaded: {name}',

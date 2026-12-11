@@ -1,4 +1,4 @@
-﻿import type { Dict } from './index';
+import type { Dict } from './index';
 
 /** 概览 / 模型 / 引擎三个页面的文案 */
 export const zh: Dict = {
@@ -155,6 +155,8 @@ export const zh: Dict = {
   'engine.noneSelected': '未选择',
   'engine.aliasLabel': '对外模型 ID（--alias，第三方调用时填这个）',
   'engine.ctxLabel': '上下文长度',
+  'engine.parallelLabel': '并发数（slot）',
+  'engine.parallelHint': '每个请求分到约 {ctx} token 上下文；并发越高，单请求上下文越短',
   'engine.gpuLayersLabel': 'GPU 层数（-ngl，999 = 全部）',
   'engine.saveParams': '保存参数',
   'engine.currentLoaded': '当前加载：{name}',

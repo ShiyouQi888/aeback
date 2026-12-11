@@ -293,6 +293,24 @@ export function EnginePage() {
               />
             </div>
             <div className="field">
+              <label>{t('engine.parallelLabel')}</label>
+              <select
+                value={paths.parallel ?? 4}
+                onChange={(e) => setPaths({ ...paths, parallel: Number(e.target.value) })}
+              >
+                {[1, 2, 4, 8].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                {t('engine.parallelHint', {
+                  ctx: Math.max(1, Math.round((paths.ctxSize || 0) / (paths.parallel || 1))),
+                })}
+              </div>
+            </div>
+            <div className="field">
               <label>{t('engine.gpuLayersLabel')}</label>
               <input
                 type="number"

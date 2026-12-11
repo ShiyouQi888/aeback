@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { config } from './config.js';
 import { addUsage, getDailyUsage, logRequest } from './db.js';
 import { checkRpm, modelAllowed, parseAllowedModels } from './auth.js';
+import { UpstreamTimeoutError, upstreamFetch } from './upstream.js';
 
 interface TokenUsage {
   prompt_tokens: number;
@@ -122,7 +123,7 @@ export async function proxyToUpstream(req: Request, res: Response): Promise<void
 
   let upstream: globalThis.Response;
   try {
-    upstream = await fetch(target, {
+    upstream = await upstreamFetch(target, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -131,7 +132,17 @@ export async function proxyToUpstream(req: Request, res: Response): Promise<void
       body: JSON.stringify(body),
     });
   } catch (err) {
-    logRequest(key.id, model, 0, 0, 502, Date.now() - startedAt);
+    logRequest(key.id, model, 0, 0, 503, Date.now() - startedAt);
+    if (err instanceof UpstreamTimeoutError) {
+      sendError(
+        res,
+        503,
+        `${err.message}。可以在「推理引擎」页调高并发数（slot），或稍后重试。`,
+        'backend_busy',
+        'api_error',
+      );
+      return;
+    }
     sendError(
       res,
       502,
@@ -230,9 +241,11 @@ export async function listModels(req: Request, res: Response): Promise<void> {
   }
 
   try {
-    const upstream = await fetch(`${config.upstream}/v1/models`, {
-      headers: { authorization: `Bearer ${config.upstreamKey}` },
-    });
+    const upstream = await upstreamFetch(
+      `${config.upstream}/v1/models`,
+      { headers: { authorization: `Bearer ${config.upstreamKey}` } },
+      { headersTimeoutMs: 8000 },
+    );
     const payload = (await upstream.json()) as { data?: Array<{ id?: string }> };
 
     const allowed = parseAllowedModels(key);

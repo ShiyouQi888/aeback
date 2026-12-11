@@ -49,8 +49,15 @@ pub struct Settings {
     pub model_alias: String,
     /// 上下文长度
     pub ctx_size: u32,
+    /// 并发数（llama-server 的 slot 数）；上下文会平均分给每个 slot
+    #[serde(default = "default_parallel")]
+    pub parallel: u32,
     /// 卸载到 GPU 的层数（-ngl）
     pub gpu_layers: i32,
+}
+
+fn default_parallel() -> u32 {
+    4
 }
 
 impl Default for Settings {
@@ -73,6 +80,7 @@ impl Default for Settings {
             model_file,
             model_alias,
             ctx_size: 8192,
+            parallel: default_parallel(),
             gpu_layers: 999,
         }
     }
@@ -979,6 +987,44 @@ fn backend_models_blocking(cache: &Path, port: u16) -> Result<Vec<String>, Strin
     Ok(ids)
 }
 
+/// 生效的并发 slot 数：至少 1；上下文按 slot 均分，每槽不低于 512
+fn effective_parallel(settings: &Settings) -> u32 {
+    let wanted = settings.parallel.clamp(1, 16) as u32;
+    let ctx = settings.ctx_size;
+    if ctx / wanted < 512 {
+        (ctx / 512).clamp(1, 16) as u32
+    } else {
+        wanted
+    }
+}
+
+/// llama-server 启动参数（抽出来便于单测：并发开关必须真的传下去）
+fn llama_args(settings: &Settings, parallel: u32) -> Vec<String> {
+    let alias = if settings.model_alias.trim().is_empty() {
+        alias_from_path(&settings.model_file)
+    } else {
+        settings.model_alias.trim().to_string()
+    };
+    vec![
+        "-m".to_string(),
+        settings.model_file.clone(),
+        "--host".to_string(),
+        "127.0.0.1".to_string(),
+        "--port".to_string(),
+        settings.backend_port.to_string(),
+        "-ngl".to_string(),
+        settings.gpu_layers.to_string(),
+        "-c".to_string(),
+        settings.ctx_size.to_string(),
+        "--parallel".to_string(),
+        parallel.to_string(),
+        "--cont-batching".to_string(),
+        "--alias".to_string(),
+        alias,
+        "--jinja".to_string(),
+    ]
+}
+
 /// 开始下载到模型目录：后台线程 + `curl -C -` 断点续传 + 断线自动重试
 #[tauri::command]
 fn download_model(
@@ -1642,34 +1688,27 @@ fn start_backend(settings: Settings) -> Result<ActionReport, String> {
             settings.model_alias.trim().to_string()
         };
 
+        // 并发 slot 数：至少 1；上下文按 slot 均分，每槽不低于 512 才合理
+        let parallel = effective_parallel(&settings);
+
         let mut cmd = Command::new(&exe);
-        cmd.arg("-m")
-            .arg(&settings.model_file)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(settings.backend_port.to_string())
-            .arg("-ngl")
-            .arg(settings.gpu_layers.to_string())
-            .arg("-c")
-            .arg(settings.ctx_size.to_string())
-            .arg("--alias")
-            .arg(&alias)
-            .arg("--jinja");
+        cmd.args(llama_args(&settings, parallel));
 
         redirect_to_log(&mut cmd, &settings.root, "llama-server");
         let pid = spawn_child(&BACKEND_CHILD, cmd)?;
         return Ok(ActionReport {
             ok: true,
             message: format!(
-                "{}已启动内置引擎 pid={}，模型 {}，对外 ID {}",
+                "{}已启动内置引擎 pid={}，模型 {}，对外 ID {}，并发 {}（每槽上下文 {}）",
                 if took_over { "已接管端口，" } else { "" },
                 pid,
                 Path::new(&settings.model_file)
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or("?"),
-                alias
+                alias,
+                parallel,
+                settings.ctx_size / parallel.max(1)
             ),
         });
     }
@@ -1896,6 +1935,38 @@ mod tests {
             info.download_url
         );
         assert!(!info.notes.is_empty(), "应带回更新内容");
+    }
+
+    /// 并发参数：默认 4 个 slot，并真正传给 llama-server
+    #[test]
+    fn llama_args_carry_parallel_flag() {
+        let mut s = Settings::default();
+        s.model_file = "E:/models/Qwen3-14B-Q4_K_M.gguf".to_string();
+        s.model_alias = "qwen3-14b".to_string();
+        s.ctx_size = 16384;
+        assert_eq!(s.parallel, 4, "默认并发应为 4");
+        assert_eq!(effective_parallel(&s), 4);
+
+        let args = llama_args(&s, effective_parallel(&s));
+        let has = |flag: &str, val: &str| {
+            args.windows(2).any(|w| w[0] == flag && w[1] == val)
+        };
+        assert!(has("--parallel", "4"), "args={args:?}");
+        assert!(has("--cont-batching", "--alias") || args.iter().any(|a| a == "--cont-batching"));
+        assert!(has("--alias", "qwen3-14b"));
+        assert!(has("-c", "16384"));
+        // 每槽上下文 = 16384 / 4 = 4096
+        assert_eq!(s.ctx_size / effective_parallel(&s), 4096);
+
+        // 上下文太小的时候要自动收缩并发，避免每槽 < 512
+        s.ctx_size = 1024;
+        s.parallel = 8;
+        assert_eq!(effective_parallel(&s), 2, "1024 / 8 < 512，应收缩到 2");
+
+        // 并发填 0 时至少 1
+        s.parallel = 0;
+        s.ctx_size = 8192;
+        assert_eq!(effective_parallel(&s), 1);
     }
 
     /// 下载任务用了全局状态，测试里串行执行

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { config } from './config.js';
+import { upstreamFetch } from './upstream.js';
 import {
   createKey,
   deleteKey,
@@ -132,7 +133,7 @@ adminRouter.get('/keys/:id/usage', (req, res) => {
 /** 上游健康检查 + 可用模型清单 */
 adminRouter.get('/status', async (_req, res) => {
   try {
-    const r = await fetch(`${config.upstream}/v1/models`, {
+    const r = await upstreamFetch(`${config.upstream}/v1/models`, {
       headers: { authorization: `Bearer ${config.upstreamKey}` },
       signal: AbortSignal.timeout(4000),
     });
@@ -154,7 +155,7 @@ adminRouter.get('/status', async (_req, res) => {
 /** 管理端模型清单：不按密钥白名单裁剪，用于客户端「我的模型 / 密钥」等管理页面 */
 adminRouter.get('/models', async (_req, res) => {
   try {
-    const r = await fetch(`${config.upstream}/v1/models`, {
+    const r = await upstreamFetch(`${config.upstream}/v1/models`, {
       headers: { authorization: `Bearer ${config.upstreamKey}` },
       signal: AbortSignal.timeout(5000),
     });
