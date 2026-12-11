@@ -314,7 +314,10 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
     if (!inTauri) return;
     try {
       const list = await agentNative.projectsList();
-      setProjects(list);
+      // 内容没变就不要 setState：避免「拉数据 → 渲染 → 再拉数据」被放大成循环
+      setProjects((prev) =>
+        prev.length === list.length && prev.every((p, i) => p.id === list[i].id) ? prev : list,
+      );
       setProjectId((prev) => prev ?? list[0]?.id ?? null);
     } catch (e) {
       setError(t('agent.errLoad', { detail: String(e) }));
@@ -326,7 +329,9 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
       if (!inTauri) return;
       try {
         const list = await agentNative.convsList(pid);
-        setConvs(list);
+        setConvs((prev) =>
+          prev.length === list.length && prev.every((c, i) => c.id === list[i].id) ? prev : list,
+        );
         setConvId((prev) => (prev && list.some((c) => c.id === prev) ? prev : list[0]?.id ?? null));
       } catch (e) {
         setError(t('agent.errLoad', { detail: String(e) }));

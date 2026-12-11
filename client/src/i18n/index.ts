@@ -1,3 +1,4 @@
+import { useCallback } from 'react';
 import { useUiStore, type Lang } from '../store/ui';
 
 export type { Lang };
@@ -40,10 +41,17 @@ export function translate(lang: Lang, key: string, vars?: Vars): string {
   return raw.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? `{${k}}`));
 }
 
-/** 组件里用：const t = useT(); t('nav.chat') */
+/**
+ * 组件里用：const t = useT(); t('nav.chat')
+ *
+ * 注意：返回的函数**必须**用 useCallback 保持引用稳定。
+ * 早期版本直接 return 一个箭头函数，导致任何把 `t` 放进 deps 的
+ * useCallback/useEffect 每次渲染都会重跑（Agent 页因此陷入「拉数据 → 渲染 → 再拉数据」
+ * 的无限循环，点进去就卡死）。
+ */
 export function useT() {
   const lang = useUiStore((s) => s.lang);
-  return (key: string, vars?: Vars) => translate(lang, key, vars);
+  return useCallback((key: string, vars?: Vars) => translate(lang, key, vars), [lang]);
 }
 
 /** 非组件环境（如 store 内）需要时用 */
