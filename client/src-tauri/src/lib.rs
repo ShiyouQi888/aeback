@@ -1005,7 +1005,70 @@ fn backend_models_blocking(cache: &Path, port: u16) -> Result<Vec<String>, Strin
     Ok(ids)
 }
 
-/// 生效的并发 slot 数：至少 1；上下文按 slot 均分，每槽不低于 512
+/// 从 nvidia-smi 读 (已用, 总量) MB
+fn parse_smi_memory(text: &str) -> Option<(u64, u64)> {
+    let line = text.lines().find(|l| l.contains(','))?;
+    let mut parts = line.split(',');
+    let used = parts.next()?.trim().parse::<u64>().ok()?;
+    let total = parts.next()?.trim().parse::<u64>().ok()?;
+    Some((used, total))
+}
+
+/// 当前可用显存（MB）；没有 NVIDIA 卡时返回 None
+fn free_vram_mb() -> Option<u64> {
+    let mut cmd = Command::new("nvidia-smi");
+    cmd.args(["--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"]);
+    no_window(&mut cmd);
+    let out = cmd.output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (used, total) = parse_smi_memory(&text)?;
+    Some(total.saturating_sub(used))
+}
+
+/// 估算加载模型需要的显存（MB）：权重 + KV + 计算缓冲
+/// 系数按实测校准（Qwen3-14B Q4 @32768 q8_0 实测约 11.1GB），略偏保守。
+fn estimate_load_mb(model_gb: f64, ctx: u32, kv_type: &str) -> u64 {
+    let weights = model_gb * 1024.0 * 1.05;
+    // 32768 上下文时 KV 约 2.7GB(q8_0) / 5.4GB(f16)，含计算缓冲
+    let kv_factor = if kv_type.eq_ignore_ascii_case("f16") { 2.0 } else { 1.0 };
+    let kv = (ctx as f64 / 32768.0) * 2700.0 * kv_factor;
+    let base = 500.0; // CUDA context / 计算图固定开销
+    (weights + kv + base) as u64
+}
+
+/// 启动前做显存体检。返回 Err 时调用方直接把建议给用户，不要硬起。
+fn preflight_vram(settings: &Settings) -> Result<(), String> {
+    if settings.engine != "llama" {
+        return Ok(());
+    }
+    let Some(free) = free_vram_mb() else {
+        return Ok(()); // 无 NVIDIA 卡或 nvidia-smi 不可用，交给后端自己报错
+    };
+    let model_gb = fs::metadata(&settings.model_file)
+        .map(|m| m.len() as f64 / 1024.0 / 1024.0 / 1024.0)
+        .unwrap_or(0.0);
+    let need = estimate_load_mb(model_gb, settings.ctx_size, &settings.kv_type);
+    // 给桌面/浏览器留的余量：少于 1GB 时 Windows 会开始把显存往内存里倒，整机明显卡顿
+    let reserve = 1000;
+
+    if free < need + reserve {
+        let budget = free.saturating_sub(reserve) as f64;
+        let kv_factor = if settings.kv_type.eq_ignore_ascii_case("f16") { 2.0 } else { 1.0 };
+        let room_for_kv = (budget - model_gb * 1024.0 * 1.05 - 500.0).max(256.0);
+        let max_ctx = (room_for_kv / (2700.0 * kv_factor) * 32768.0).max(1024.0) as u64;
+        return Err(format!(
+            "显存不足，已取消启动。当前可用 {} MB，本次配置预计需要 {} MB（权重 {:.1}GB + 上下文 {} + 预留 {} MB）。\n\
+             建议二选一：① 把「推理引擎 → 上下文长度」降到 {} 或更低、并发设为 1；② 关闭浏览器/游戏/剪辑软件等占用显存的程序后重试。",
+            free,
+            need + reserve,
+            model_gb,
+            settings.ctx_size,
+            reserve,
+            (max_ctx / 1024).max(1) * 1024
+        ));
+    }
+    Ok(())
+}
 fn effective_parallel(settings: &Settings) -> u32 {
     let wanted = settings.parallel.clamp(1, 16) as u32;
     let ctx = settings.ctx_size;
@@ -1712,6 +1775,8 @@ fn start_backend(settings: Settings) -> Result<ActionReport, String> {
     }
 
     if settings.engine == "llama" {
+        // 先做显存体检：宁可明确报错，也不要把机器拖到卡死
+        preflight_vram(&settings)?;
         let exe = llama_exe(&settings);
         if !exe.exists() {
             return Err(format!(
@@ -2154,6 +2219,29 @@ mod tests {
         assert!(!is_allowed_url("javascript:alert(1)"));
         assert!(!is_allowed_url("ms-settings:"));
         assert!(!is_allowed_url("https://"));
+    }
+
+    /// 显存体检：估算必须保守，且要在剩余显存不足时明确算出可行的上下文上限
+    #[test]
+    fn vram_estimate_and_smi_parse() {
+        // nvidia-smi 输出解析
+        assert_eq!(parse_smi_memory("4113, 16311\n"), Some((4113, 16311)));
+        assert_eq!(parse_smi_memory("no gpu"), None);
+
+        // 14B Q4 + 32768 q8：约 9GB 权重 + 2.7GB KV
+        let need = estimate_load_mb(8.4, 32768, "q8_0");
+        assert!((11_000..13_000).contains(&(need as i32)), "need={need}");
+
+        // 上下文减半 → 需求明显下降
+        assert!(estimate_load_mb(8.4, 16384, "q8_0") < need);
+
+        // f16 KV ≈ q8 的两倍
+        let f16 = estimate_load_mb(8.4, 32768, "f16");
+        assert!(f16 > need + 2_000, "f16={f16} q8={need}");
+
+        // 3GB 小模型 + 8192 上下文，在 8GB 空闲卡上应该放得下（不会误拦）
+        let small = estimate_load_mb(3.0, 8192, "q8_0");
+        assert!(small < 8 * 1024);
     }
 
     /// 并发参数：默认 4 个 slot，并真正传给 llama-server
