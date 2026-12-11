@@ -2,6 +2,20 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.6.1] - 2026-12-11
+
+### 修复
+
+- **「下载安装包」「打开发布页」点了没反应**：Tauri 的 webview 会拦截 `window.open` 与 `target=_blank`，
+  这些按钮只写了 `window.open`，在桌面端等于空操作（浏览器预览时能开，所以没被发现）
+  - 新增 Rust 命令 `open_url`：校验只允许 `http/https`，用 `rundll32 url.dll,FileProtocolHandler` 交给系统默认浏览器
+  - 统一封装 `lib/openExternal.ts`：桌面端走 IPC，浏览器预览回退 `window.open`
+  - 同步修复：模型广场「打开页面」、对话里 Markdown 渲染的外部链接
+
+### 测试
+
+- Rust 单元测试 **11/11**（新增外链白名单校验：拒绝 `file://`、本地路径、`javascript:`）
+
 ## [0.6.0] - 2026-12-11
 
 ### 新增

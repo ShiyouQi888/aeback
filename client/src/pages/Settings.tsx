@@ -6,6 +6,7 @@ import { useUiStore, type ThemeMode } from '../store/ui';
 import { useT } from '../i18n';
 import { inTauri } from '../api/tauri';
 import { MarkdownView } from '../components/Markdown';
+import { openExternal } from '../lib/openExternal';
 import type { Settings } from '../api/tauri';
 
 const THEMES: Array<{ id: ThemeMode; key: string }> = [
@@ -349,15 +350,13 @@ export function SettingsPage() {
             <div className="btn-row" style={{ marginTop: 12 }}>
               <button
                 className="btn btn-primary btn-sm"
-                onClick={() =>
-                  window.open(update.downloadUrl || update.htmlUrl, '_blank', 'noopener')
-                }
+                onClick={() => openExternal(update.downloadUrl || update.htmlUrl)}
               >
                 {t('update.download')}
               </button>
               <button
                 className="btn btn-ghost btn-sm"
-                onClick={() => window.open(update.htmlUrl, '_blank', 'noopener')}
+                onClick={() => openExternal(update.htmlUrl)}
               >
                 {t('update.releasePage')}
               </button>

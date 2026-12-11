@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { parseMarkdown, type Block, type Inline } from '../lib/markdown';
+import { openExternal } from '../lib/openExternal';
 import { useT } from '../i18n';
 
 /** 行内元素渲染：全部走 React 元素，不用 dangerouslySetInnerHTML */
@@ -18,7 +19,17 @@ function Inlines({ items }: { items: Inline[] }) {
             return <em key={i}>{item.text}</em>;
           case 'link':
             return (
-              <a key={i} href={item.href} target="_blank" rel="noreferrer noopener">
+              <a
+                key={i}
+                href={item.href}
+                target="_blank"
+                rel="noreferrer noopener"
+                onClick={(e) => {
+                  // Tauri webview 不认 target=_blank，统一走系统浏览器
+                  e.preventDefault();
+                  openExternal(item.href);
+                }}
+              >
                 {item.text}
               </a>
             );

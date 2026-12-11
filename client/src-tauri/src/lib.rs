@@ -1881,6 +1881,28 @@ fn open_path(path: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 只允许 http/https，避免被拿来启动本地程序（例如 file:// 或 .exe 路径）
+fn is_allowed_url(url: &str) -> bool {
+    let lower = url.trim().to_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://")) && lower.len() > 8
+}
+
+/// 用系统默认浏览器打开链接。
+/// Tauri 的 webview 会拦截 window.open / target=_blank，必须走系统调用。
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let target = url.trim().to_string();
+    if !is_allowed_url(&target) {
+        return Err(format!("只允许打开 http/https 链接：{}", target));
+    }
+    // 用 rundll32 调 FileProtocolHandler：不经过 cmd，避免 URL 里的 & 被当成命令分隔符
+    let mut cmd = Command::new("rundll32.exe");
+    cmd.arg("url.dll,FileProtocolHandler").arg(&target);
+    no_window(&mut cmd);
+    cmd.spawn().map_err(|e| format!("打开链接失败: {}", e))?;
+    Ok(())
+}
+
 #[tauri::command]
 fn path_exists(path: String) -> bool {
     PathBuf::from(path).exists()
@@ -1981,6 +2003,18 @@ mod tests {
             info.download_url
         );
         assert!(!info.notes.is_empty(), "应带回更新内容");
+    }
+
+    /// 外链白名单：拒绝 file:// 与本地路径，防止被当成启动器
+    #[test]
+    fn url_allow_list_rejects_non_http() {
+        assert!(is_allowed_url("https://github.com/ShiyouQi888/aeback/releases"));
+        assert!(is_allowed_url("http://127.0.0.1:8088/v1"));
+        assert!(!is_allowed_url("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!is_allowed_url("C:/Windows/notepad.exe"));
+        assert!(!is_allowed_url("javascript:alert(1)"));
+        assert!(!is_allowed_url("ms-settings:"));
+        assert!(!is_allowed_url("https://"));
     }
 
     /// 并发参数：默认 4 个 slot，并真正传给 llama-server
@@ -2185,6 +2219,7 @@ pub fn run() {
             start_gateway,
             stop_gateway,
             open_path,
+            open_url,
             path_exists,
         ])
         .build(tauri::generate_context!())

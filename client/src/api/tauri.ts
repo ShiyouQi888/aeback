@@ -160,5 +160,7 @@ export const native = {
   startGateway: (settings: Settings) => call<ActionReport>('start_gateway', { settings }),
   stopGateway: (settings: Settings) => call<ActionReport>('stop_gateway', { settings }),
   openPath: (path: string) => call<void>('open_path', { path }),
+  /** 用系统浏览器打开外链（webview 会拦截 window.open，必须走这里） */
+  openUrl: (url: string) => call<void>('open_url', { url }),
   pathExists: (path: string) => call<boolean>('path_exists', { path }),
 };

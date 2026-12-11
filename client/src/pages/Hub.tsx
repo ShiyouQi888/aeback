@@ -5,6 +5,7 @@ import { useSystemStore } from '../store/system';
 import { useUiStore, type Lang } from '../store/ui';
 import { useT } from '../i18n';
 import { inTauri, native } from '../api/tauri';
+import { openExternal } from '../lib/openExternal';
 import type { DownloadProgress, HubResult } from '../api/tauri';
 import {
   evaluate,
@@ -684,7 +685,7 @@ export function HubPage() {
                             )}
                             <button
                               className="btn btn-ghost btn-sm"
-                              onClick={() => window.open(r.model.url, '_blank')}
+                              onClick={() => openExternal(r.model.url)}
                             >
                               {t('hub.openPage')}
                             </button>
