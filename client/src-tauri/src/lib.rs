@@ -52,12 +52,26 @@ pub struct Settings {
     /// 并发数（llama-server 的 slot 数）；上下文会平均分给每个 slot
     #[serde(default = "default_parallel")]
     pub parallel: u32,
+    /// KV 缓存精度：f16 / q8_0 / q4_0；上下文越长越该用 q8_0 省显存
+    #[serde(default = "default_kv_type")]
+    pub kv_type: String,
+    /// 是否开启 Flash Attention（省显存、通常更快）
+    #[serde(default = "default_true")]
+    pub flash_attn: bool,
     /// 卸载到 GPU 的层数（-ngl）
     pub gpu_layers: i32,
 }
 
 fn default_parallel() -> u32 {
     4
+}
+
+fn default_kv_type() -> String {
+    "q8_0".to_string()
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -81,6 +95,8 @@ impl Default for Settings {
             model_alias,
             ctx_size: 8192,
             parallel: default_parallel(),
+            kv_type: default_kv_type(),
+            flash_attn: true,
             gpu_layers: 999,
         }
     }
@@ -1019,9 +1035,39 @@ fn llama_args(settings: &Settings, parallel: u32) -> Vec<String> {
         "--parallel".to_string(),
         parallel.to_string(),
         "--cont-batching".to_string(),
+        "-fa".to_string(),
+        if settings.flash_attn { "on" } else { "off" }.to_string(),
         "--alias".to_string(),
         alias,
         "--jinja".to_string(),
+    ]
+    .into_iter()
+    .chain(kv_type_args(&settings.kv_type))
+    .collect()
+}
+
+/// KV 缓存量化参数：f16 是默认值，不需要显式传
+fn kv_type_args(kv_type: &str) -> Vec<String> {
+    let normalized = kv_type.trim().to_lowercase();
+    if normalized.is_empty() || normalized == "f16" {
+        return Vec::new();
+    }
+    allowed_kv_types()
+        .contains(&normalized.as_str())
+        .then(|| {
+            vec![
+                "-ctk".to_string(),
+                normalized.clone(),
+                "-ctv".to_string(),
+                normalized,
+            ]
+        })
+        .unwrap_or_default()
+}
+
+fn allowed_kv_types() -> Vec<&'static str> {
+    vec![
+        "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
     ]
 }
 
@@ -1967,6 +2013,36 @@ mod tests {
         s.parallel = 0;
         s.ctx_size = 8192;
         assert_eq!(effective_parallel(&s), 1);
+    }
+
+    /// KV 量化与 Flash Attention 参数
+    #[test]
+    fn llama_args_carry_kv_quant_and_flash_attn() {
+        let mut s = Settings::default();
+        s.model_file = "E:/models/Qwen3-14B-Q4_K_M.gguf".to_string();
+        s.model_alias = "qwen3-14b".to_string();
+        s.ctx_size = 65536;
+        s.parallel = 1;
+        assert_eq!(s.kv_type, "q8_0", "默认应开启 KV q8_0");
+        assert!(s.flash_attn, "默认应开启 Flash Attention");
+
+        let args = llama_args(&s, effective_parallel(&s));
+        let has = |flag: &str, val: &str| args.windows(2).any(|w| w[0] == flag && w[1] == val);
+        assert!(has("-fa", "on"), "args={args:?}");
+        assert!(has("-ctk", "q8_0"));
+        assert!(has("-ctv", "q8_0"));
+        assert!(has("-c", "65536"));
+
+        // f16 不需要显式传 KV 量化参数
+        s.kv_type = "f16".to_string();
+        s.flash_attn = false;
+        let args = llama_args(&s, effective_parallel(&s));
+        assert!(!args.iter().any(|a| a == "-ctk"), "f16 不该传 -ctk");
+        assert!(args.windows(2).any(|w| w[0] == "-fa" && w[1] == "off"));
+
+        // 非法值忽略，不污染命令行
+        s.kv_type = "bogus".to_string();
+        assert!(kv_type_args(&s.kv_type).is_empty());
     }
 
     /// 下载任务用了全局状态，测试里串行执行

@@ -163,6 +163,16 @@ export const en: Dict = {
   'engine.parallelHint':
     'Each request gets about {ctx} tokens of context; higher concurrency means shorter per-request context',
   'engine.gpuLayersLabel': 'GPU layers (-ngl, 999 = all)',
+  'engine.kvLabel': 'KV cache precision',
+  'engine.kvF16': 'f16 (default — most accurate, most VRAM)',
+  'engine.kvQ8': 'q8_0 (recommended — near-lossless, ~half the VRAM)',
+  'engine.kvQ4': 'q4_0 (smallest, slight quality loss)',
+  'engine.kvHint':
+    'Longer context needs q8_0: for a 14B model at 65536 context the KV cache is ~10GB (f16) vs ~5GB (q8_0)',
+  'engine.flashAttnLabel': 'Flash Attention',
+  'engine.flashAttnHint': 'Saves VRAM and is usually faster; turn off on very old GPUs',
+  'engine.ctxWarn':
+    'Context ≥ 49152 with f16 KV will likely exceed VRAM (especially on a 16GB card) — switch KV cache precision to q8_0.',
   'engine.saveParams': 'Save parameters',
   'engine.currentLoaded': 'Currently loaded: {name}',
   'engine.notice':

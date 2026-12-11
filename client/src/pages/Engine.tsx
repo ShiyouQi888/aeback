@@ -320,6 +320,43 @@ export function EnginePage() {
             </div>
           </div>
 
+          <div className="field-row">
+            <div className="field">
+              <label>{t('engine.kvLabel')}</label>
+              <select
+                value={paths.kvType ?? 'q8_0'}
+                onChange={(e) => setPaths({ ...paths, kvType: e.target.value })}
+              >
+                <option value="f16">{t('engine.kvF16')}</option>
+                <option value="q8_0">{t('engine.kvQ8')}</option>
+                <option value="q4_0">{t('engine.kvQ4')}</option>
+              </select>
+              <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+                {t('engine.kvHint')}
+              </div>
+            </div>
+            <div className="field">
+              <label>{t('engine.flashAttnLabel')}</label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                <input
+                  type="checkbox"
+                  checked={paths.flashAttn ?? true}
+                  onChange={(e) => setPaths({ ...paths, flashAttn: e.target.checked })}
+                  style={{ width: 'auto', minWidth: 0 }}
+                />
+                <span className="muted" style={{ fontSize: 12 }}>
+                  {t('engine.flashAttnHint')}
+                </span>
+              </label>
+            </div>
+          </div>
+
+          {(paths.ctxSize ?? 0) >= 49152 && (paths.kvType ?? 'q8_0') === 'f16' && (
+            <div className="notice" style={{ marginTop: 12 }}>
+              {t('engine.ctxWarn')}
+            </div>
+          )}
+
           <div className="btn-row">
             <button className="btn btn-primary" onClick={save}>
               {t('engine.saveParams')}

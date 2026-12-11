@@ -24,4 +24,4 @@ This software runs entirely on your machine and never uploads your chats or mode
 安装即表示你已阅读并接受以上说明。
 By installing you acknowledge the notes above.
 
-Aeback 0.5.0
+Aeback 0.6.0

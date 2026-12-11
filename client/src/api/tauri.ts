@@ -19,6 +19,10 @@ export interface Settings {
   ctxSize: number;
   /** 并发数（llama-server slot 数），上下文会平均分给每个 slot */
   parallel: number;
+  /** KV 缓存精度：f16 / q8_0 / q4_0 */
+  kvType: string;
+  /** 是否开启 Flash Attention */
+  flashAttn: boolean;
   gpuLayers: number;
 }
 
