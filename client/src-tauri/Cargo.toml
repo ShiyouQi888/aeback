@@ -1,6 +1,6 @@
 [package]
 name = "lan-llm-client"
-version = "0.6.2"
+version = "0.7.0"
 description = "Tauri 2 客户端"
 authors = ["local"]
 edition = "2021"
@@ -18,3 +18,18 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# rusqlite bundled 会编译 sqlite3.c；此环境下 cl.exe 带 -Z7 调试记录时会因工作区路径含中文而失败，
+# 因此只对这两个依赖关闭调试信息（不影响我们自己代码的调试体验）。
+[profile.dev.package.libsqlite3-sys]
+debug = false
+
+[profile.dev.package.rusqlite]
+debug = false
+
+[profile.test.package.libsqlite3-sys]
+debug = false
+
+[profile.test.package.rusqlite]
+debug = false

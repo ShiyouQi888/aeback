@@ -8,6 +8,7 @@ import { icons } from './components/icons';
 import logo from './assets/logo.png';
 import { OverviewPage } from './pages/Overview';
 import { ChatPage } from './pages/Chat';
+import { AgentPage } from './pages/Agent';
 import { HubPage } from './pages/Hub';
 import { ModelsPage } from './pages/Models';
 import { EnginePage } from './pages/Engine';
@@ -16,9 +17,19 @@ import { UsagePage } from './pages/Usage';
 import { SettingsPage } from './pages/Settings';
 import type { ApiKey, GatewayStatus, ModelItem } from './types';
 
-type Tab = 'overview' | 'chat' | 'hub' | 'models' | 'engine' | 'keys' | 'usage' | 'settings';
+type Tab = 'overview' | 'chat' | 'agent' | 'hub' | 'models' | 'engine' | 'keys' | 'usage' | 'settings';
 
-const TAB_IDS: Tab[] = ['overview', 'chat', 'hub', 'models', 'engine', 'keys', 'usage', 'settings'];
+const TAB_IDS: Tab[] = [
+  'overview',
+  'chat',
+  'agent',
+  'hub',
+  'models',
+  'engine',
+  'keys',
+  'usage',
+  'settings',
+];
 
 /** 允许用 #keys 之类的 hash 直接跳转，便于浏览器预览与调试 */
 function initialTab(): Tab {
@@ -29,6 +40,7 @@ function initialTab(): Tab {
 const NAV: Array<{ id: Tab; labelKey: string; icon: ReactNode }> = [
   { id: 'overview', labelKey: 'nav.overview', icon: icons.overview },
   { id: 'chat', labelKey: 'nav.chat', icon: icons.chat },
+  { id: 'agent', labelKey: 'nav.agent', icon: icons.agent },
   { id: 'hub', labelKey: 'nav.hub', icon: icons.hub },
   { id: 'models', labelKey: 'nav.models', icon: icons.models },
   { id: 'engine', labelKey: 'nav.engine', icon: icons.engine },
@@ -238,7 +250,7 @@ export default function App() {
       </aside>
 
       <main className="main">
-        <div className={tab === 'chat' ? 'chat-layout' : 'main-inner'}>
+        <div className={tab === 'chat' ? 'chat-layout' : tab === 'agent' ? 'agent-layout' : 'main-inner'}>
           {tab === 'overview' && (
             <OverviewPage
               online={online}
@@ -249,6 +261,7 @@ export default function App() {
             />
           )}
           {tab === 'chat' && <ChatPage models={models} />}
+          {tab === 'agent' && <AgentPage models={models} />}
           {tab === 'hub' && <HubPage />}
           {tab === 'models' && (
             <ModelsPage models={managedModels} status={status} onRefresh={refresh} />

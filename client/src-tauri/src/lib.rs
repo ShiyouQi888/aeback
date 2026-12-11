@@ -1,4 +1,4 @@
-﻿use std::env;
+use std::env;
 use std::fs;
 use std::net::{TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+mod agent;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -2360,6 +2362,18 @@ pub fn run() {
             download_update,
             launch_installer,
             path_exists,
+            agent::agent_projects_list,
+            agent::agent_project_add,
+            agent::agent_project_remove,
+            agent::agent_convs_list,
+            agent::agent_conv_create,
+            agent::agent_conv_rename,
+            agent::agent_conv_delete,
+            agent::agent_messages_list,
+            agent::agent_message_append,
+            agent::tool_list_dir,
+            agent::tool_read_file,
+            agent::tool_search,
         ])
         .build(tauri::generate_context!())
         .expect("Tauri 应用启动失败")
