@@ -235,7 +235,7 @@ llama-server 已带 `--jinja`，支持 OpenAI 风格 `tools` + 流式 `delta.too
 | 引擎工具调用能力 | ✅ 原生支持 | `/props` 的 `chat_template_caps`：`supports_tools / supports_tool_calls / supports_parallel_tool_calls / supports_object_arguments` 全为 true |
 | 引擎版本 | `b13146`，`--jinja` 已启用，模板内置 `<tool_call>` 处理 | `/props.chat_template` |
 | 当前后端参数 | `n_ctx = 16384`，`total_slots = 2` | `/props.default_generation_settings` |
-| 网关透传 `tools` | ⚠️ 待验证 | `proxy.ts` 只改写 `max_tokens`/`reasoning_effort`/`stream_options`，理论上剩余字段透传，需加一条 e2e 断言 |
+| 网关透传 `tools` | ✅ 已验证 | 实测请求带 `tools` + `tool_choice:auto`，响应 `finish_reason: tool_calls`，`message.tool_calls` 结构标准（`{id, type:function, function:{name, arguments}}`） |
 | Rust 依赖 | 目前仅 `tauri` + `tauri-plugin-dialog` | 需新增 `rusqlite`（bundled）与捆绑 `rg.exe`（约 2.5MB） |
 
 > 上下文提醒：当前 16384 / 2 slot 对多步工具调用偏小（每请求 8192）。
