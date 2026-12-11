@@ -1,4 +1,4 @@
-﻿/** Agent workbench (M1) strings */
+/** Agent workbench (M1) strings */
 export const en: Record<string, string> = {
   'nav.agent': 'Agent',
   'agent.title': 'Agent',
@@ -10,12 +10,14 @@ export const en: Record<string, string> = {
   'agent.allProjects': 'All projects',
   'agent.noProject': 'No project selected',
   'agent.convs': 'Conversations',
+  'agent.newTask': 'New task',
+  'agent.needProjectFirst': 'Pick a project folder first (left panel)',
   'agent.newConv': 'New chat',
   'agent.rename': 'Rename',
   'agent.delete': 'Delete',
   'agent.confirmDelete': 'Confirm delete',
   'agent.emptyConvs': 'No conversations yet',
-  'agent.emptyConvsHint': 'Pick a folder, then hit “New chat”',
+  'agent.emptyConvsHint': 'Pick a folder, then choose "New task" in the sidebar',
   'agent.removeProject': 'Remove project',
 
   /* Conversation */

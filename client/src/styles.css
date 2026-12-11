@@ -1316,3 +1316,76 @@ button.pill:hover { filter: brightness(1.25); }
 }
 
 
+
+/* ---------- 侧边栏二级菜单 ---------- */
+.nav-group {
+  display: flex;
+  flex-direction: column;
+}
+.nav-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 8px 30px;
+  padding-left: 10px;
+  border-left: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+}
+.nav-sub-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--text-3);
+  text-align: left;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+.nav-sub-item:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.nav-sub-dot {
+  width: 14px;
+  text-align: center;
+  color: var(--accent);
+  font-weight: 600;
+}
+.app.collapsed .nav-sub {
+  display: none;
+}
+/* ---------- 智能体页布局微调（0.9.0）---------- */
+/* 顶部标题别被两个下拉挤没 */
+.agent-chat-title {
+  flex: 1 1 auto;
+  min-width: 120px;
+}
+.agent-chat-title strong {
+  max-width: 100%;
+}
+.agent-chat-tools {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.agent-chat-tools select {
+  max-width: 170px;
+  text-overflow: ellipsis;
+}
+
+/* 浏览器占位：别用一大片虚线网格糊满右栏 */
+.agent-browser-placeholder {
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 18px;
+  text-align: center;
+}
+.agent-browser-frame {
+  flex: 0 0 auto;
+  width: 100%;
+  max-height: 140px;
+  min-height: 90px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface) 60%, transparent);
+}

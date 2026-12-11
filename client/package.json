@@ -1,6 +1,6 @@
 {
   "name": "lan-llm-client",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "description": "Tauri 2 + React 客户端：本地模型管理、对话、Key 管理、用量面板",

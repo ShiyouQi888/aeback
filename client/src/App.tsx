@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+﻿import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAppStore } from './store/app';
 import { useSystemStore } from './store/system';
 import { useUiStore } from './store/ui';
+import { useAgentUiStore } from './store/agentUi';
 import { useT } from './i18n';
 import { icons } from './components/icons';
 import logo from './assets/logo.png';
@@ -62,6 +63,7 @@ export default function App() {
   });
   const { config, client } = useAppStore();
   const { init: initSystem, refreshPorts, gatewayRunning, update } = useSystemStore();
+  const requestNewTask = useAgentUiStore((s) => s.requestNewTask);
   const { resolved, toggleTheme } = useUiStore();
   const t = useT();
 
@@ -196,19 +198,39 @@ export default function App() {
         </div>
 
         {NAV.map((n) => (
-          <button
-            key={n.id}
-            className={`nav-item ${tab === n.id ? 'active' : ''}`}
-            onClick={() => go(n.id)}
-            title={collapsed ? t(n.labelKey) : undefined}
-          >
-            {n.icon}
-            <span>{t(n.labelKey)}</span>
-            {n.id === 'models' && managedModels.length > 0 && (
-              <span className="badge">{managedModels.length}</span>
+          <div key={n.id} className="nav-group">
+            <button
+              className={`nav-item ${tab === n.id ? 'active' : ''}`}
+              onClick={() => go(n.id)}
+              title={collapsed ? t(n.labelKey) : undefined}
+            >
+              {n.icon}
+              <span>{t(n.labelKey)}</span>
+              {n.id === 'models' && managedModels.length > 0 && (
+                <span className="badge">{managedModels.length}</span>
+              )}
+              {n.id === 'keys' && keyCount !== null && keyCount > 0 && (
+                <span className="badge">{keyCount}</span>
+              )}
+            </button>
+
+            {/* 二级菜单：智能体下的常用动作 */}
+            {n.id === 'agent' && (
+              <div className={`nav-sub ${tab === 'agent' ? 'open' : ''}`}>
+                <button
+                  className="nav-sub-item"
+                  onClick={() => {
+                    requestNewTask();
+                    go('agent');
+                  }}
+                  title={collapsed ? t('agent.newTask') : undefined}
+                >
+                  <span className="nav-sub-dot">＋</span>
+                  <span>{t('agent.newTask')}</span>
+                </button>
+              </div>
             )}
-            {n.id === 'keys' && keyCount !== null && keyCount > 0 && <span className="badge">{keyCount}</span>}
-          </button>
+          </div>
         ))}
 
         {update?.hasUpdate && (

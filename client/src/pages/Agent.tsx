@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../store/app';
+import { useAgentUiStore } from '../store/agentUi';
 import { inTauri, native } from '../api/tauri';
-import { agentNative, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';import { MarkdownView } from '../components/Markdown';
+import { agentNative, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';
+import { MarkdownView } from '../components/Markdown';
 import { ReasoningBlock } from '../components/ReasoningBlock';
 import { openExternal } from '../lib/openExternal';
 import { useT } from '../i18n';
@@ -404,6 +406,25 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
       setError(t('agent.errLoad', { detail: String(e) }));
     }
   };
+
+  /** 主菜单「智能体 → 新建任务」发来的信号 */
+  const newTaskTick = useAgentUiStore((s) => s.newTaskTick);
+  const lastNewTaskTick = useRef(0);
+  useEffect(() => {
+    if (newTaskTick === lastNewTaskTick.current) return;
+    lastNewTaskTick.current = newTaskTick;
+    if (!inTauri) {
+      setError(t('agent.errBrowserMode'));
+      return;
+    }
+    if (!projectId) {
+      setError(t('agent.needProjectFirst'));
+      return;
+    }
+    void newConv();
+    // newConv 依赖 projectId/model，随 tick 触发即可
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newTaskTick]);
 
   const commitRename = async (target: AgentConversation) => {
     const title = renameDraft.trim();
@@ -867,13 +888,9 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
 
           <div className="agent-side-head">
             <span>{t('agent.convs')}</span>
-            <button
-              className="btn btn-ghost btn-sm"
-              onClick={() => void newConv()}
-              disabled={!inTauri || !projectId}
-            >
-              ＋{t('agent.newConv')}
-            </button>
+            <span className="muted" style={{ fontSize: 11 }}>
+              {convs.length}
+            </span>
           </div>
 
           <div className="agent-conv-list">

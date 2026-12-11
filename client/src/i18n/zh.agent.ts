@@ -10,12 +10,14 @@ export const zh: Record<string, string> = {
   'agent.allProjects': '全部项目',
   'agent.noProject': '未选择项目',
   'agent.convs': '会话',
+  'agent.newTask': '新建任务',
+  'agent.needProjectFirst': '请先在左侧选择一个项目文件夹',
   'agent.newConv': '新会话',
   'agent.rename': '重命名',
   'agent.delete': '删除',
   'agent.confirmDelete': '确认删除',
   'agent.emptyConvs': '还没有会话',
-  'agent.emptyConvsHint': '先选项目，再点「新会话」开始',
+  'agent.emptyConvsHint': '先选项目，再点左侧菜单「新建任务」',
   'agent.removeProject': '移除项目',
 
   /* 对话 */
