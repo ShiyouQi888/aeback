@@ -178,5 +178,6 @@ export const native = {
     call<void>('browser_action', { action }),
   browserHide: () => call<void>('browser_hide'),
   browserClose: () => call<void>('browser_close'),
+  browserDevtools: () => call<void>('browser_devtools'),
   pathExists: (path: string) => call<boolean>('path_exists', { path }),
 };

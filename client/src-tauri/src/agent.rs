@@ -210,7 +210,16 @@ fn ensure_schema(conn: &Connection) -> Result<(), String> {
 
     // M2：写入/命令的快照（用于回滚）
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS snapshots (
+        "CREATE TABLE IF NOT EXISTS artifacts (
+            id         TEXT PRIMARY KEY,
+            conv_id    TEXT NOT NULL,
+            path       TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            bytes      INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+         );
+         CREATE INDEX IF NOT EXISTS idx_artifacts_conv ON artifacts(conv_id, created_at);
+         CREATE TABLE IF NOT EXISTS snapshots (
             id          TEXT PRIMARY KEY,
             conv_id     TEXT NOT NULL,
             tool_run_id TEXT,
@@ -1197,12 +1206,78 @@ fn apply_write_impl(
     let (snapshot_id, _hash, _backup) =
         backup_before_write(conn, app_data, conv_id, root, &target, &rel_display)?;
     let bytes = write_text_preserve(&target, content, keep_bom, eol)?;
+    record_artifact(conn, conv_id, &rel_display, bytes)?;
 
     Ok(ApplyResult {
         snapshot_id,
         rel_path: rel_display,
         bytes,
     })
+}
+
+/// 产物类型：按扩展名归类，便于界面筛选
+fn artifact_kind(path: &str) -> &'static str {
+    let lower = path.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "md" | "markdown" | "mdx" => "md",
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go" | "java" | "c" | "cc"
+        | "cpp" | "h" | "hpp" | "cs" | "php" | "rb" | "sh" | "ps1" | "sql" | "html" | "css"
+        | "scss" | "vue" | "svelte" | "json" | "yaml" | "yml" | "toml" => "code",
+        _ => "other",
+    }
+}
+
+/// 记录一次文件产物（代码/MD 等），供界面「产物」列表使用
+fn record_artifact(conn: &Connection, conv_id: &str, rel_path: &str, bytes: u64) -> Result<(), String> {
+    let id = format!("art-{}", now_millis());
+    conn.execute(
+        "INSERT INTO artifacts (id, conv_id, path, kind, bytes, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, conv_id, rel_path, artifact_kind(rel_path), bytes as i64, now_millis()],
+    )
+    .map_err(|e| format!("记录产物失败: {}", e))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRow {
+    pub id: String,
+    pub conv_id: String,
+    pub path: String,
+    pub kind: String,
+    pub bytes: i64,
+    pub created_at: i64,
+}
+
+/// 列出某会话产生的文件产物（代码 / Markdown / 其它）
+#[tauri::command]
+pub fn agent_artifacts_list(app: tauri::AppHandle, conv_id: String) -> Result<Vec<ArtifactRow>, String> {
+    let conn = open_db(&app)?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, conv_id, path, kind, bytes, created_at FROM artifacts
+             WHERE conv_id = ?1 ORDER BY created_at DESC LIMIT 100",
+        )
+        .map_err(|e| format!("查询产物失败: {}", e))?;
+    let rows = stmt
+        .query_map(params![conv_id], |r| {
+            Ok(ArtifactRow {
+                id: r.get(0)?,
+                conv_id: r.get(1)?,
+                path: r.get(2)?,
+                kind: r.get(3)?,
+                bytes: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })
+        .map_err(|e| format!("读取产物失败: {}", e))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| format!("读取产物失败: {}", e))?);
+    }
+    Ok(out)
 }
 
 fn preview_edit_impl(
@@ -1279,6 +1354,7 @@ fn apply_edit_impl(
     let (snapshot_id, _hash, _backup) =
         backup_before_write(conn, app_data, conv_id, root, &target, &rel_display)?;
     let bytes = write_text_preserve(&target, &after, bom, eol)?;
+    record_artifact(conn, conv_id, &rel_display, bytes)?;
 
     Ok(ApplyResult {
         snapshot_id,

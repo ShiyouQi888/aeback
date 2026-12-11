@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+﻿import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from './tauri';
 
 /** 智能体本地存储的数据结构（与 src-tauri/src/agent.rs 一一对应） */
@@ -91,6 +91,17 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
   return invoke<T>(cmd, args);
 }
 
+/** 写入过的文件产物（自动落库） */
+export interface AgentArtifact {
+  id: string;
+  convId: string;
+  path: string;
+  /** md | code | other */
+  kind: string;
+  bytes: number;
+  createdAt: number;
+}
+
 export const agentNative = {
   /* ---- 项目 ---- */
   projectsList: () => call<AgentProject[]>('agent_projects_list'),
@@ -175,5 +186,7 @@ export const agentNative = {
 
   /* ---- 快照 ---- */
   snapshotsList: (convId: string) => call<AgentSnapshot[]>('agent_snapshots_list', { convId }),
+  /* ---- 产物（写过的代码/MD 文件）---- */
+  artifactsList: (convId: string) => call<AgentArtifact[]>('agent_artifacts_list', { convId }),
   rollback: (snapshotId: string) => call<string>('agent_rollback', { snapshotId }),
 };

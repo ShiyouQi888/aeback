@@ -1,4 +1,4 @@
-//! 右栏内嵌浏览器：用 Tauri 的多 webview 在主窗口里挂一个真实浏览器视图。
+﻿//! 右栏内嵌浏览器：用 Tauri 的多 webview 在主窗口里挂一个真实浏览器视图。
 //!
 //! 依赖 `unstable` 特性（`tauri = { features = ["unstable"] }`）。
 //! 子 webview 是**原生覆盖层**，绘制在 DOM 之上，所以：
@@ -102,6 +102,14 @@ pub fn browser_action(app: AppHandle, action: String) -> Result<(), String> {
     Ok(())
 }
 
+
+/// 打开内嵌浏览器的 DevTools（release 构建需要 tauri 的 devtools 特性）
+#[tauri::command]
+pub fn browser_devtools(app: AppHandle) -> Result<(), String> {
+    let wv = app.get_webview(LABEL).ok_or("内嵌浏览器尚未创建")?;
+    wv.open_devtools();
+    Ok(())
+}
 /// 只隐藏不销毁（例如临时折叠右栏）
 #[tauri::command]
 pub fn browser_hide(app: AppHandle) -> Result<(), String> {

@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { useAppStore } from '../store/app';
 import { useAgentUiStore } from '../store/agentUi';
 import { inTauri, native } from '../api/tauri';
-import { agentNative, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';
+import { agentNative, type AgentArtifact, type AgentConversation, type AgentMessage, type AgentProject } from '../api/agent';
 import { MarkdownView } from '../components/Markdown';
 import { ReasoningBlock } from '../components/ReasoningBlock';
 import { openExternal } from '../lib/openExternal';
@@ -286,6 +286,8 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
   const [error, setError] = useState('');
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
+  /** 本会话写入过的文件（自动落库，来自 artifacts 表） */
+  const [artifacts, setArtifacts] = useState<AgentArtifact[]>([]);
   const [browserUrl, setBrowserUrl] = useState('http://127.0.0.1:8088');
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
@@ -354,8 +356,13 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
   useEffect(() => {
     if (!convId || !inTauri) {
       setMessages([]);
+      setArtifacts([]);
       return;
     }
+    void agentNative
+      .artifactsList(convId)
+      .then(setArtifacts)
+      .catch(() => undefined);
     let cancelled = false;
     agentNative
       .messagesList(convId)
@@ -675,6 +682,21 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
       let working: UiMessage[] = [...messages, userMsg];
       setMessages(working);
 
+      // 1.5) 首条消息用内容当会话标题（否则列表里全是「新会话」）
+      if (messages.length === 0) {
+        const autoTitle = text.replace(/\s+/g, ' ').trim().slice(0, 24);
+        if (autoTitle) {
+          await agentNative
+            .convRename(convId, autoTitle)
+            .then(() => {
+              setConvs((prev) =>
+                prev.map((c) => (c.id === convId ? { ...c, title: autoTitle } : c)),
+              );
+            })
+            .catch(() => undefined);
+        }
+      }
+
       // 2) 多步循环：模型 → 工具 → 观察 → 模型
       let steps = 0;
       for (let i = 1; i <= MAX_STEPS; i++) {
@@ -950,7 +972,7 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
           <div className="agent-side-head">
             <span>{t('agent.projects')}</span>
             <button
-              className="btn btn-ghost btn-sm"
+              className="btn btn-primary btn-sm"
               onClick={() => void addProject()}
               disabled={!inTauri}
               title={!inTauri ? t('agent.errBrowserMode') : t('agent.selectFolder')}
@@ -958,6 +980,9 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
               ＋{t('agent.selectFolder')}
             </button>
           </div>
+          {projects.length === 0 && (
+            <div className="agent-side-hint muted">{t('agent.folderFirstHint')}</div>
+          )}
 
           <select
             className="agent-select"
@@ -1053,6 +1078,26 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
                       {confirmId === c.id ? '✓' : '🗑'}
                     </button>
                   </span>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* 产物：本会话写过的代码 / Markdown 文件，自动落库 */}
+          <div className="agent-side-head">
+            <span>{t('agent.artifacts')}</span>
+            <span className="muted" style={{ fontSize: 11 }}>
+              {artifacts.length}
+            </span>
+          </div>
+          <div className="agent-artifact-list">
+            {artifacts.length === 0 ? (
+              <div className="agent-side-hint muted">{t('agent.artifactsEmpty')}</div>
+            ) : (
+              artifacts.slice(0, 20).map((a) => (
+                <div key={a.id} className="agent-artifact" title={a.path}>
+                  <span className={`agent-artifact-kind ${a.kind}`}>{a.kind}</span>
+                  <span className="agent-artifact-path mono">{a.path}</span>
                 </div>
               ))
             )}
@@ -1251,6 +1296,14 @@ export function AgentPage({ models }: { models: ModelItem[] }) {
             />
             <button className="btn btn-ghost btn-sm" onClick={() => void openInPane()}>
               {t('agent.browserGo')}
+            </button>
+            <button
+              className="agent-icon-btn"
+              onClick={() => void native.browserDevtools().catch(() => undefined)}
+              disabled={!browserReady}
+              title={t('agent.devTools')}
+            >
+              ⚙
             </button>
           </div>
 
